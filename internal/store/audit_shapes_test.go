@@ -13,7 +13,7 @@ func TestS3_4AuditRejectsInvalidRowsAndCheckpoints(t *testing.T) {
 		name, sql string
 		first     int64
 		native    bool
-	}{{"unparseable details", "UPDATE audit_event SET details='not-json' WHERE id=2", 2, false}, {"extra detail", "UPDATE audit_event SET details='{\"unknown\":1}' WHERE id=2", 2, false}, {"scan refusal", "UPDATE audit_event SET actor_id='invalid' WHERE id=2", 2, false}, {"earlier tip", "UPDATE meta SET value=json_set(value,'$.id',1) WHERE key='audit.tip'", 2, false}, {"different tip", "UPDATE meta SET value=json_set(value,'$.hash',printf('%064d',0)) WHERE key='audit.tip'", 2, false}, {"malformed anchor", "INSERT INTO meta(key,value) VALUES('audit.anchor','{}')", 0, true}, {"malformed tip", "UPDATE meta SET value='null' WHERE key='audit.tip'", 0, true}} {
+	}{{"role outside allowlist", "UPDATE audit_event SET details='{\"new_role\":\"other\",\"old_role\":\"admin\"}' WHERE id=2", 2, false}, {"unparseable details", "UPDATE audit_event SET details='not-json' WHERE id=2", 2, false}, {"extra detail", "UPDATE audit_event SET details='{\"unknown\":1}' WHERE id=2", 2, false}, {"scan refusal", "UPDATE audit_event SET actor_id='invalid' WHERE id=2", 2, false}, {"earlier tip", "UPDATE meta SET value=json_set(value,'$.id',1) WHERE key='audit.tip'", 2, false}, {"different tip", "UPDATE meta SET value=json_set(value,'$.hash',printf('%064d',0)) WHERE key='audit.tip'", 2, false}, {"malformed anchor", "INSERT INTO meta(key,value) VALUES('audit.anchor','{}')", 0, true}, {"malformed tip", "UPDATE meta SET value='null' WHERE key='audit.tip'", 0, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(t)
 			if tc.name != "malformed anchor" {

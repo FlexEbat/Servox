@@ -15,6 +15,7 @@
     dateISO,
     displayTime,
     paginationLabels,
+    roles,
     type AuditRow,
     type PageData,
     type Phase,
@@ -142,6 +143,7 @@
 <details class="record-details"><summary>{tr('eventDetails')}</summary><dl class="identity-facts">
 {#each [['eventId',row.id],['eventTime',row.at],['actorType',row.actor_type],['eventActorId',row.actor_id],['eventTarget',[row.entity_type,row.entity_id].filter(Boolean).join(' · ')],['serverScope',row.server_id],['eventIP',row.ip],['eventPrev',row.prev_hash],['eventHash',row.hash]] as kv (kv[0])}<div><dt>{tr(kv[0] as 'eventId'|'eventTime'|'actorType'|'eventActorId'|'eventTarget'|'serverScope'|'eventIP'|'eventPrev'|'eventHash')}</dt><dd>{kv[1]||tr('notProvided')}</dd></div>{/each}
 {#if typeof row.details?.http_status==='number' && Number.isInteger(row.details.http_status) && row.details.http_status>=100 && row.details.http_status<=599}<div><dt>{tr('httpStatus')}</dt><dd>{row.details.http_status}</dd></div>{/if}
+{#if row.action==='user.role_changed' && row.details?.old_role && row.details.new_role && roles.includes(row.details.old_role) && roles.includes(row.details.new_role) && row.details.old_role!==row.details.new_role}<div><dt>{tr('previousAuditRole')}</dt><dd>{tr(row.details.old_role)}</dd></div><div><dt>{tr('newAuditRole')}</dt><dd>{tr(row.details.new_role)}</dd></div>{/if}
 </dl></details></li>{/each}</ol>{/if}
 {#if phase==='ready'&&total>pageSize}<Pagination page={Math.floor(offset/pageSize)+1} pages={Math.ceil(total/pageSize)} labels={paginationLabels()} onchange={n=>{offset=(n-1)*pageSize;void load()}}/>{/if}
 </Card>

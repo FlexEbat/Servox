@@ -112,6 +112,7 @@ func (s *Service) finishIdentity(ctx context.Context, c Client, st oidcState, v 
 		if invalid != "" {
 			return deny(403, "forbidden")
 		}
+		oldRole := u.Role
 		if found {
 			oldID := u.ID
 			u, _, e = t.UpdateUser(u, profile, identity.role, u.Disabled, now)
@@ -127,6 +128,11 @@ func (s *Service) finishIdentity(ctx context.Context, c Client, st oidcState, v 
 		}
 		if e != nil {
 			return e
+		}
+		if found && oldRole != u.Role {
+			if e = s.recordRoleChange(t, ctx, u, oldRole); e != nil {
+				return e
+			}
 		}
 		p, e := policies(t)
 		if e != nil {

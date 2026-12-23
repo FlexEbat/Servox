@@ -2,7 +2,7 @@
 
 ## Audit a change
 
-Administrators can open **Журнал аудита** and filter events by action, actor, server, result, or UTC interval. The newest event appears first. The API under `/api/v1` offers the same read-only views: `GET /audit` accepts `limit` (1–200), `offset`, `action`, `actor`, `server`, `result`, `from`, and `to`; times use RFC 3339. `GET /audit/verify` reports `ok`, `ok_through`, and `first_broken`. A zero first-broken value means no broken event was found.
+Administrators can open **Журнал аудита** and filter events by action, actor, server, result, or UTC interval. The newest event appears first. A synchronized role change records the affected account ID and its old and new panel roles. Account-targeting CLI entries identify the user by ID and the actor as CLI. The API under `/api/v1` offers the same read-only views: `GET /audit` accepts `limit` (1–200), `offset`, `action`, `actor`, `server`, `result`, `from`, and `to`; times use RFC 3339. `GET /audit/verify` reports `ok`, `ok_through`, and `first_broken`. A zero first-broken value means no broken event was found.
 
 On the Servox machine, run `servox audit verify` against the existing private data directory. It opens the existing main database read-only; it does not initialize storage, migrate a schema, or recreate a missing metrics database. If verification reports an event number, preserve the current files and investigate before restoring from a known-good backup. Retention uses `retention.audit_days` (30–3650, default 365) and records a checkpoint for the verified, expired prefix. The chain is a local integrity check, not an external attestation.
 

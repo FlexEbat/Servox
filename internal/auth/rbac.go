@@ -140,7 +140,7 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 		}
 		result, e = s.perform(t, a, op, in)
 		if e == nil {
-			e = s.event(t, ctx, "", "ok", 0)
+			e = s.event(t, withUserTarget(ctx, result.targetUserID), "", "ok", 0)
 		}
 		if sensitive {
 			if e == nil {
@@ -430,6 +430,7 @@ func create(t *store.AuthTx, in Input, now time.Time) (Result, error) {
 	if e != nil {
 		return out, e
 	}
+	out.targetUserID = user.ID
 	out.TemporaryPassword = pw
 	out.Data = map[string]any{"user": user.UserView, "temporary_password": pw}
 	return out, nil
@@ -481,7 +482,7 @@ func (s *Service) LocalAdmin(ctx context.Context, op, name string) (Result, erro
 			if e = t.SetMeta("setup_active", ""); e != nil {
 				return e
 			}
-			return s.event(t, ctx, "", "ok", 0)
+			return s.event(t, withUserTarget(ctx, out.targetUserID), "", "ok", 0)
 		}
 		u, ok, e := t.GetUserByUsername(name)
 		if e != nil {
@@ -508,7 +509,7 @@ func (s *Service) LocalAdmin(ctx context.Context, op, name string) (Result, erro
 		if e != nil {
 			return e
 		}
-		return s.event(t, ctx, "", "ok", 0)
+		return s.event(t, withUserTarget(ctx, u.ID), "", "ok", 0)
 	})
 	return out, e
 }

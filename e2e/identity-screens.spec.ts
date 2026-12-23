@@ -269,6 +269,49 @@ test("BUG-32: an active OIDC session stays on the second factor until the server
     allow.release();
   }
 });
+test("BUG-36: the audit screen shows only trusted role labels", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    custom: async (p, m, route) => {
+      if (p !== "/audit" || m !== "GET") return false;
+      await route.fulfill({
+        json: {
+          total: 2,
+          items: [
+            {
+              ...row,
+              action: "user.role_changed",
+              details: { old_role: "admin", new_role: "viewer" },
+            },
+            {
+              ...row,
+              id: "32",
+              action: "user.role_changed",
+              details: { old_role: "admin", new_role: "unlisted-raw-role" },
+            },
+          ],
+        },
+      });
+      return true;
+    },
+  });
+  await page.goto(f.origin + "/audit");
+  const events = region(page, "События");
+  const summaries = events.getByText("Сведения о событии");
+  await expect(summaries).toHaveCount(2);
+  for (const summary of await summaries.all()) await summary.click();
+  const valid = events.getByRole("listitem").first();
+  await expect(valid.getByText("Прежняя роль", { exact: true })).toBeVisible();
+  await expect(valid.getByText("Администратор", { exact: true })).toBeVisible();
+  await expect(valid.getByText("Новая роль", { exact: true })).toBeVisible();
+  await expect(valid.getByText("Наблюдатель", { exact: true })).toBeVisible();
+  const invalid = events.getByRole("listitem").last();
+  await expect(invalid.getByText("Прежняя роль", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(events.getByText("unlisted-raw-role")).toHaveCount(0);
+});
 test("S3.5 S3.12: exact audit filters, pagination, read-only details and verification", async ({
   page,
 }) => {

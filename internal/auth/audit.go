@@ -38,6 +38,32 @@ func markActor(ctx context.Context, typ string, id int64, name string) {
 		v.record.ActorName = name
 	}
 }
+func withUserTarget(ctx context.Context, id int64) context.Context {
+	v, ok := ctx.Value(eventKey{}).(*eventInfo)
+	if !ok || id == 0 {
+		return ctx
+	}
+	// Do not attach a potentially rolled-back ID to the surrounding request:
+	// an independent failure event must never name an uncommitted account.
+	info := *v
+	info.record.EntityType = "user"
+	info.record.EntityID = id
+	return context.WithValue(ctx, eventKey{}, &info)
+}
+
+func (s *Service) recordRoleChange(t *store.AuthTx, ctx context.Context, u store.User, old store.Role) error {
+	r := audit.Record{
+		Action: "user.role_changed", Result: "ok", At: stampTime(s.now()),
+		ActorType: "user", ActorID: u.ID, ActorName: u.Username, EntityType: "user", EntityID: u.ID,
+		Details: audit.Details{OldRole: string(old), NewRole: string(u.Role)},
+	}
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok {
+		r.IP = v.record.IP
+	}
+	_, e := t.AppendAudit(r)
+	return e
+}
+
 func (s *Service) event(t *store.AuthTx, ctx context.Context, override, result string, status int) error {
 	v, ok := ctx.Value(eventKey{}).(*eventInfo)
 	if !ok || (!v.enabled && result == "ok") {

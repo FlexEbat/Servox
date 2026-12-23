@@ -42,3 +42,18 @@ func TestS3_1CanonicalAuditVector(t *testing.T) {
 		t.Fatal("invalid time")
 	}
 }
+
+func TestAuditRoleDetails(t *testing.T) {
+	t.Run("BUG-36: role details admit only complete changes between panel roles", func(t *testing.T) {
+		for _, old := range []string{"", "viewer", "operator", "admin", "other"} {
+			for _, next := range []string{"", "viewer", "operator", "admin", "other"} {
+				known := map[string]bool{"viewer": true, "operator": true, "admin": true}
+				want := old == "" && next == "" || known[old] && known[next] && old != next
+				d := Details{OldRole: old, NewRole: next}
+				if got := d.Valid(); got != want {
+					t.Fatalf("transition %q -> %q: got %t, want %t", old, next, got, want)
+				}
+			}
+		}
+	})
+}

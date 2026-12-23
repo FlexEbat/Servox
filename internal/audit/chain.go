@@ -17,8 +17,21 @@ const Stamp = "2006-01-02T15:04:05.000000000Z"
 // Details is deliberately closed. Request bodies, headers, credentials, arbitrary
 // error text, query strings and free-form notes cannot be passed to the writer.
 type Details struct {
-	Status int `json:"http_status,omitempty"`
+	Status  int    `json:"http_status,omitempty"`
+	NewRole string `json:"new_role,omitempty"`
+	OldRole string `json:"old_role,omitempty"`
 }
+
+// Valid accepts either no role metadata or a complete transition between panel
+// roles. Free-form provider claims and arbitrary strings are never journaled.
+func (d Details) Valid() bool {
+	if d.OldRole == "" && d.NewRole == "" {
+		return true
+	}
+	role := func(v string) bool { return v == "viewer" || v == "operator" || v == "admin" }
+	return role(d.OldRole) && role(d.NewRole) && d.OldRole != d.NewRole
+}
+
 type Record struct {
 	ID, ActorID, EntityID, ServerID                          int64
 	Action, ActorName, ActorType, At, EntityType, IP, Result string

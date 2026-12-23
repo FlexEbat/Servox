@@ -105,7 +105,7 @@ export interface AuditRow {
   server_id: string | null;
   ip: string;
   result: "ok" | "denied" | "error";
-  details?: { http_status?: number };
+  details?: { http_status?: number; old_role?: Role; new_role?: Role };
   prev_hash: string;
   hash: string;
 }

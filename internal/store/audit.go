@@ -46,6 +46,9 @@ func (t *AuthTx) lastAudit() (audit.Checkpoint, bool, error) {
 // the action it describes. A separately stored tip also detects a missing tail.
 func (t *AuthTx) AppendAudit(r audit.Record) (audit.Event, error) {
 	var ev audit.Event
+	if !r.Details.Valid() {
+		return ev, errAudit
+	}
 	tip, e := t.checkpoint("audit.tip")
 	if e != nil {
 		return ev, e
@@ -95,7 +98,7 @@ func scanAudit(row interface{ Scan(...any) error }) (audit.Event, error) {
 		return e, errAudit
 	}
 	canonical, _ := json.Marshal(e.Details)
-	if string(canonical) != raw {
+	if !e.Details.Valid() || string(canonical) != raw {
 		return e, errAudit
 	}
 	return e, nil

@@ -1,5 +1,7 @@
 export const ru = {
   httpStatus: "Статус HTTP",
+  previousAuditRole: "Прежняя роль",
+  newAuditRole: "Новая роль",
   secretRetry: "Чтобы повторить замену секрета, введите его заново.",
   dismissNotice: "Закрыть уведомление",
   audit: "Журнал аудита",
