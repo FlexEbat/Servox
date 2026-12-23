@@ -45,6 +45,20 @@ class BUG13CoverageExceptions(unittest.TestCase):
         ))
         self.assertEqual(set(marked(comments,source)),{4})
 
+    def test_native_typescript_lint_preserves_storage_policy(self):
+        """BUG-41: The native syntax parser must enforce the same storage rules."""
+        command = [str(ROOT/"web/node_modules/.bin/eslint"), "--stdin",
+                   "--stdin-filename", "src/fixture.ts", "--format", "json"]
+        for key, status in (("servox.theme", 0), ("fixture.other", 1)):
+            with self.subTest(key=key):
+                run = subprocess.run(command, cwd=ROOT/"web", capture_output=True,
+                                     input=f'localStorage.getItem("{key}");', text=True)
+                self.assertEqual(run.returncode, status)
+                result = json.loads(run.stdout)[0]
+                self.assertEqual(result["fatalErrorCount"], 0)
+                rules = [m["ruleId"] for m in result["messages"]]
+                self.assertEqual(rules, [] if status == 0 else ["servox/safe"])
+
     def test_raw_go_counter_and_exact_source_marker(self):
         """BUG-13: Go raw counters are never modified by a source marker."""
         with tempfile.TemporaryDirectory() as work:

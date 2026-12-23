@@ -1,4 +1,4 @@
-import ts from "typescript";
+import { inspectTypeScript, syntax as ts } from "./tooling-syntax.js";
 import { parse } from "svelte/compiler";
 
 // Check source before compilation so an unsafe Svelte tag cannot disappear
@@ -60,14 +60,7 @@ function violations(source, name) {
     for (const s of [parsed.instance, parsed.module])
       if (s) inputs.push(source.slice(s.content.start, s.content.end));
   } else inputs.push(source);
-  for (const snippet of inputs) {
-    const tree = ts.createSourceFile(
-      name,
-      snippet,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TS,
-    );
+  inspectTypeScript(name, inputs, (snippet, tree) => {
     const comments = new Set();
     function visitComments(position) {
       for (const range of [
@@ -84,7 +77,7 @@ function violations(source, name) {
       expr.getText(tree).replace(/^(?:(?:window|globalThis)\??\.)+/, "");
     const check = (node) => {
       if (
-        ts.isStringLiteralLike(node) ||
+        ts.isStringLiteralLikeNode(node) ||
         ts.isTemplateHead(node) ||
         ts.isTemplateMiddle(node) ||
         ts.isTemplateTail(node)
@@ -151,10 +144,10 @@ function violations(source, name) {
         ["eval", "Function"].includes(unrooted(node.expression))
       )
         note("Dynamic code evaluation is forbidden.", node.getStart(tree));
-      ts.forEachChild(node, check);
+      node.forEachChild(check);
     };
     check(tree);
-  }
+  });
   return out;
 }
 const rule = {
