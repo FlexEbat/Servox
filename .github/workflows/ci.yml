@@ -122,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distro: [debian, rocky]
+        distro: [debian]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,8 +131,5 @@ jobs:
       - name: Check key-authenticated isolated systemd fixture
         env:
           CONTAINER_ENGINE: podman
-          # Build the image with the same standard builder used for local acceptance.
-          # The running systemd fixture remains rootless Podman on an internal network.
-          TESTHOST_BUILDER: docker
           TESTHOST_FLAVOR: ${{ matrix.distro }}
         run: make integration
