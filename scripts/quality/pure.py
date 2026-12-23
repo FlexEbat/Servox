@@ -14,6 +14,7 @@ REPORTS = ROOT / "bin" / "quality"
 MODULES = {
     "internal/secrets": "seal.go redact.go",
     "internal/validate": "*.go",
+    "internal/audit": "chain.go",
     "internal/i18n": "*.go",
     "internal/httpapi": "safe_redirect.go",
     "scripts/check-commit-msg": "validate.go",
@@ -45,7 +46,7 @@ def stage(dst):
     for rel in ("tech.en.md", "tech.ru.md"):
         if (ROOT / rel).is_file():
             items.append(ROOT / rel)
-    for mod in {*MODULES, "internal/config", "internal/testutil", "internal/store", "internal/auth"}:
+    for mod in {*MODULES, "internal/config", "internal/testutil", "internal/store", "internal/auth", "internal/netguard", "internal/netguard/inprocess", "internal/store/testdb"}:
         items.extend((ROOT / mod).glob("*.go"))
     items.extend((ROOT / "internal/store/migrations").glob("*.sql"))
     for src in items:

@@ -29,13 +29,16 @@ func adminCommand(ctx context.Context, args []string, get func(string) string, o
 		}
 		positional = append(positional, a)
 	}
+	if len(positional) == 1 && positional[0] == "enable-local-login" {
+		positional = append(positional, "")
+	}
 	if len(positional) != 2 {
 		_, _ = fmt.Fprintln(errOut, usage)
 		return 2
 	}
 	op, rawName := positional[0], positional[1]
 	switch op {
-	case "create", "reset-password", "unlock", "disable-2fa":
+	case "create", "reset-password", "unlock", "disable-2fa", "enable-local-login":
 	default:
 		_, _ = fmt.Fprintln(errOut, usage)
 		return 2
@@ -66,8 +69,13 @@ func adminCommand(ctx context.Context, args []string, get func(string) string, o
 		return 1
 	}
 	name, _ := validate.Username(rawName)
-	res, e := auth.New(db, key).LocalAdmin(ctx, op, rawName)
+	svc := auth.New(db, key)
+	ctx = auth.LocalAuditContext(ctx, op)
+	res, e := svc.LocalAdmin(ctx, op, rawName)
 	if e != nil {
+		if er := svc.FailedAudit(ctx, auth.MapError(e).Status); er != nil {
+			_, _ = fmt.Fprintln(errOut, "cannot record local administration failure")
+		}
 		logger.Warn("local admin", "action", op, "target", name, "actor_uid", os.Geteuid(), "result", auth.MapError(e).Code)
 		return 1
 	}

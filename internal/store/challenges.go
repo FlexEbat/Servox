@@ -8,10 +8,11 @@ import (
 // A pre-session is short-lived metadata, not a fully authenticated session.
 // Its lookup key is already a SHA-256 digest; no raw bearer is ever persisted.
 type PreSession struct {
-	UserID   int64
-	Binding  string
-	Expires  int64
-	Attempts int
+	OIDCGeneration, StepSession string
+	UserID                      int64
+	Binding                     string
+	Expires                     int64
+	Attempts                    int
 }
 
 func (t *AuthTx) PutPre(hash string, p PreSession) error {

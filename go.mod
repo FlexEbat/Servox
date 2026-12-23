@@ -4,7 +4,10 @@ go 1.26.0
 
 toolchain go1.26.12
 
-require modernc.org/sqlite v1.59.0
+require (
+	github.com/go-jose/go-jose/v4 v4.1.8
+	modernc.org/sqlite v1.59.0
+)
 
 require github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect
 

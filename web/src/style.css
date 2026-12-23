@@ -1,5 +1,6 @@
 @import "./primitives.css";
 @import "./accounts.css";
+@import "./identity.css";
 
 /* Signal Desk. Charts and terminals read resolved custom properties as literal colors. */
 :root {

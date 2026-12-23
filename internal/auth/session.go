@@ -41,10 +41,12 @@ func MapError(e error) *Fault {
 }
 
 type Service struct {
-	db    *store.Store
-	key   secrets.Secret
-	now   func() time.Time
-	dummy string
+	guard       outbound
+	redirectURI string
+	db          *store.Store
+	key         secrets.Secret
+	now         func() time.Time
+	dummy       string
 }
 
 var defaultDummy = sync.OnceValue(func() string { return hashPassword(token(), policy) })
@@ -55,11 +57,13 @@ func New(db *store.Store, key secrets.Secret) *Service {
 
 type Client struct{ IP, Agent string }
 type Result struct {
-	Data                            any
-	Session, Pre, TemporaryPassword string `json:"-"`
-	Clear                           bool
+	targetUserID                     int64 // Trusted SQLite result for the successful audit entry only.
+	Data                             any
+	Session, Pre, TemporaryPassword  string `json:"-"`
+	Clear, ClearPre, PreserveSession bool
 }
 type Policies struct {
+	trustIDP   bool
 	Require2FA bool `json:"require_2fa"`
 	Local      bool `json:"local_login_enabled"`
 	Idle       int  `json:"idle_minutes"`
@@ -114,7 +118,7 @@ func issue(t *store.AuthTx, u store.User, p Policies, c Client, now time.Time) (
 	if e := t.CreateSession(s); e != nil {
 		return Result{}, e
 	}
-	return Result{Session: raw, Data: map[string]any{"user": u.UserView, "needs_enrollment": p.Require2FA && !u.TOTPEnabled, "must_change_password": u.MustChangePassword}}, nil
+	return Result{Session: raw, Data: map[string]any{"user": u.UserView, "needs_enrollment": needsEnrollment(u, p), "must_change_password": u.MustChangePassword}}, nil
 }
 func (s *Service) pepper(t *store.AuthTx) (secrets.Secret, error) {
 	const name = "recovery_hmac"
@@ -265,7 +269,8 @@ func (s *Service) Setup(ctx context.Context, token, name, password string) (Resu
 			return e
 		}
 		out.Data = u.UserView
-		return nil
+		markActor(ctx, "user", u.ID, u.Username)
+		return s.event(t, ctx, "", "ok", 0)
 	})
 	return out, e
 }

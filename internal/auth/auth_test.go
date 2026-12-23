@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"github.com/pquerna/otp/totp"
-	"path/filepath"
 	"servox/internal/secrets"
 	"servox/internal/store"
+	"servox/internal/store/testdb"
 	"servox/internal/testutil"
 	"strings"
 	"testing"
@@ -20,11 +20,12 @@ type lab struct {
 	t     *testing.T
 	clock *testutil.Clock
 	dir   string
+	fault func(string) error
 }
 
 func fixture(t *testing.T) *lab {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "state")
+	dir, fault := testdb.Temp(t)
 	db, e := store.Open(dir)
 	if e != nil {
 		t.Fatal(e)
@@ -38,7 +39,7 @@ func fixture(t *testing.T) *lab {
 	s := New(db, k)
 	clock := testutil.NewClock(time.Unix(1700000010, 0))
 	s.now = clock.Now
-	return &lab{s, t, clock, dir}
+	return &lab{s, t, clock, dir, fault}
 }
 func (l *lab) reopen(key secrets.Secret, rotate bool) {
 	l.t.Helper()

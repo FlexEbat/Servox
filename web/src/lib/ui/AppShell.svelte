@@ -5,6 +5,7 @@
   let {
     locale = "ru",
     profileTheme,
+    section,
     signedIn = false,
     nav,
     search,
@@ -13,6 +14,7 @@
   }: {
     locale?: string;
     profileTheme?: string;
+    section?: string;
     signedIn?: boolean;
     nav?: ReadonlyArray<{ href: string; label: string; current?: boolean }>;
     search?: { label: string; submit: string; onquery: (q: string) => void };
@@ -91,7 +93,7 @@
     };
   });
 </script>
-<svelte:head><title>{t('title',{section:t('overview')})}</title></svelte:head>
+<svelte:head><title>{t('title',{section:section??t('overview')})}</title></svelte:head>
 <a class="skip" href="#content">{t('skip')}</a>
 <header><div class="bar">
   <strong class="brand"><span class="mark" aria-hidden="true"></span>{t('brand')}</strong>

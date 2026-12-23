@@ -6,7 +6,8 @@
   import ConfirmStep from "../ConfirmStep.svelte";
   import { api, APIError } from "../../lib/api";
   import { t, errorText, type TextKey } from "../../i18n/ru";
-  import type { Person, Values } from "../types";
+  import type { Me, Person, Values } from "../types";
+  let { me }: { me: Me } = $props();
   const tr = (s: TextKey) => t("ru", s);
   let people = $state<Person[]>([]),
     selected = $state<Person>(),
@@ -149,7 +150,7 @@
 <ConfirmDialog open={!!pending && !!selected} title={pending?tr(pending):tr('confirmDanger')} description={tr('confirmAccountHint')} phrase={selected?.username??''} inputLabel={tr('confirmAccountName')} confirmLabel={pending?tr(pending):tr('confirm')} cancelLabel={tr('cancel')} busy={acting} failure={actionFailure} oncancel={()=>pending=undefined} onconfirm={()=>void confirmAction()}/>
 {#if notice}<p class="action-notice" role="status">{notice}</p>{/if}
 <div class="people-tools">
-  <div id="user-confirmation" tabindex="-1"><ConfirmStep/></div>
+  <div id="user-confirmation" tabindex="-1"><ConfirmStep {me}/></div>
   <Card title={tr('createUser')}>
     <AuthForm fields={[{key:'username',label:'username',auto:'off'},{key:'display_name',label:'display_name'},{key:'role',label:'role',choices:['viewer','operator','admin']}]} initial={{role:'viewer'}} label="createUser" submit={create}/>
   </Card>

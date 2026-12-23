@@ -33,16 +33,19 @@ func run(ctx context.Context, args []string, get func(string) string, out, errOu
 	return runProtected(ctx, args, get, out, errOut, secrets.ProtectProcess)
 }
 
-const usage = "Usage: servox serve | keygen --out PATH | rekey --new-key-file PATH | admin create|reset-password|unlock|disable-2fa NAME [--json]"
+const usage = "Usage: servox serve | keygen --out PATH | rekey --new-key-file PATH | audit verify | admin enable-local-login | admin create|reset-password|unlock|disable-2fa NAME [--json]"
 
 func runProtected(ctx context.Context, args []string, get func(string) string, out, errOut io.Writer, protect func() error) int {
-	if len(args) == 0 || (args[0] != "serve" && args[0] != "keygen" && args[0] != "rekey" && args[0] != "admin") || (args[0] == "serve" && len(args) != 1) {
+	if len(args) == 0 || (args[0] != "serve" && args[0] != "keygen" && args[0] != "rekey" && args[0] != "admin" && args[0] != "audit") || (args[0] == "serve" && len(args) != 1) {
 		_, _ = fmt.Fprintln(errOut, usage)
 		return 2
 	}
 	if e := protect(); e != nil {
 		_, _ = fmt.Fprintln(errOut, "cannot disable process dumping")
 		return 1
+	}
+	if args[0] == "audit" {
+		return auditCommand(ctx, args, get, out, errOut)
 	}
 	if args[0] == "admin" {
 		return adminCommand(ctx, args, get, out, errOut)
@@ -104,6 +107,19 @@ func runProtected(ctx context.Context, args []string, get func(string) string, o
 		return 1
 	}
 	authentication := auth.New(storage, key)
+	base := c.BaseURL
+	if base == "" {
+		proto := "http"
+		if c.TLSCert != "" {
+			proto = "https"
+		}
+		base = proto + "://" + c.Listen
+	}
+	authentication.ConfigureOIDC(base, c.OutboundAllowPrivate)
+	jobs, stopJobs := context.WithCancel(ctx)
+	doneJobs := make(chan struct{})
+	go func() { defer close(doneJobs); auditMaintenance(jobs, authentication, log, 24*time.Hour) }()
+	defer func() { stopJobs(); <-doneJobs }()
 	srv := &http.Server{Handler: httpapi.New(httpapi.Options{Auth: authentication, Assets: assets, BaseURL: c.BaseURL, BehindProxy: c.BehindProxy, TrustedProxies: c.TrustedProxies, MaxBodyBytes: c.MaxBodyBytes, Log: log}), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20}
 	var listenConfig net.ListenConfig
 	listener, e := listenConfig.Listen(ctx, "tcp", c.Listen)

@@ -49,6 +49,7 @@ type User struct {
 }
 
 const userFields = "id,username,display_name,email,role,auth_source,must_change_password,totp_enabled,locale,theme,timezone,disabled,password_hash,totp_secret_enc,totp_last_step,failed_logins,lock_level,locked_until"
+const findOIDCUser = "SELECT " + userFields + " FROM user WHERE auth_source='oidc' AND oidc_issuer=? AND oidc_subject=?"
 
 type scanner interface{ Scan(...any) error }
 
@@ -147,6 +148,21 @@ func (t *AuthTx) protectAdmin(old User, remove bool) error {
 	}
 	if n <= 1 {
 		return ErrLastAdmin
+	}
+	if old.AuthSource == "oidc" {
+		local, e := t.Setting("auth.local_login_enabled")
+		if e != nil {
+			return e
+		}
+		if local == "false" {
+			another, e := t.HasVerifiedOIDCAdminExcept(old.ID)
+			if e != nil {
+				return e
+			}
+			if !another {
+				return ErrLastAdmin
+			}
+		}
 	}
 	return nil
 }

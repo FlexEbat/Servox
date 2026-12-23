@@ -78,7 +78,14 @@ func (s *Service) Login(ctx context.Context, c Client, name, pw string) (Result,
 		if !valid {
 			rejected = true
 			n, l, until := failure(u, now)
-			return t.RegisterLoginFailure(u.ID, n, l, until)
+			if e = t.RegisterLoginFailure(u.ID, n, l, until); e != nil {
+				return e
+			}
+			if !until.IsZero() {
+				markActor(ctx, "user", u.ID, u.Username)
+				return s.event(t, ctx, "auth.lockout", "denied", 401)
+			}
+			return nil
 		}
 		if u.TOTPEnabled {
 			// Password verification may upgrade an older PHC, but the
@@ -95,13 +102,18 @@ func (s *Service) Login(ctx context.Context, c Client, name, pw string) (Result,
 				return e
 			}
 			out = Result{Pre: raw, Data: map[string]bool{"needs_totp": true}}
-			return nil
+			markActor(ctx, "user", u.ID, u.Username)
+			return s.event(t, ctx, "auth.password_verified", "ok", 0)
 		}
 		if e = t.SuccessfulLogin(u.ID, next, now); e != nil {
 			return e
 		}
 		out, e = issue(t, u, p, c, now)
-		return e
+		if e != nil {
+			return e
+		}
+		markActor(ctx, "user", u.ID, u.Username)
+		return s.event(t, ctx, "auth.login", "ok", 0)
 	})
 	if e == nil && rejected {
 		e = deny(401, "invalid_credentials")
@@ -129,7 +141,16 @@ func (s *Service) Second(ctx context.Context, c Client, raw, code string) (Resul
 		if e != nil {
 			return e
 		}
-		if !found || u.Disabled || !p.Local || !u.TOTPEnabled || now.Before(u.LockedUntil) || binding(u) != pre.Binding || now.Unix() >= pre.Expires || pre.Attempts >= 5 {
+		var oidcCfg oidcState
+		validSource := p.Local && u.AuthSource == "local" && pre.OIDCGeneration == ""
+		if u.AuthSource == "oidc" && pre.OIDCGeneration != "" {
+			oidcCfg, e = readOIDC(t)
+			if e != nil {
+				return e
+			}
+			validSource = oidcCfg.Config.Enabled && oidcCfg.Generation == pre.OIDCGeneration && !oidcCfg.Config.TrustIDPMFA
+		}
+		if !found || u.Disabled || !validSource || !u.TOTPEnabled || now.Before(u.LockedUntil) || binding(u) != pre.Binding || now.Unix() >= pre.Expires || pre.Attempts >= 5 {
 			rejected = deny(401, "unauthenticated")
 			return t.DeletePre(h)
 		}
@@ -148,11 +169,36 @@ func (s *Service) Second(ctx context.Context, c Client, raw, code string) (Resul
 		if e = t.DeletePre(h); e != nil {
 			return e
 		}
+		if pre.OIDCGeneration != "" {
+			if pre.StepSession != "" {
+				ss, ok, e := liveStepSession(t, pre.StepSession, u.ID, p, now)
+				if e != nil {
+					return e
+				}
+				if !ok {
+					rejected = deny(401, "unauthenticated")
+					return nil
+				}
+				if e = t.SetStepUp(ss.ID, now.Add(5*time.Minute)); e != nil {
+					return e
+				}
+				out.ClearPre = true
+				markActor(ctx, "user", u.ID, u.Username)
+				return s.event(t, ctx, "auth.step_up", "ok", 0)
+			}
+			if e = recordVerified(t, oidcCfg, u); e != nil {
+				return e
+			}
+		}
 		if e = t.SuccessfulLogin(u.ID, u.PasswordHash, now); e != nil {
 			return e
 		}
 		out, e = issue(t, u, p, c, now)
-		return e
+		if e != nil {
+			return e
+		}
+		markActor(ctx, "user", u.ID, u.Username)
+		return s.event(t, ctx, "auth.login", "ok", 0)
 	})
 	if e == nil {
 		e = rejected

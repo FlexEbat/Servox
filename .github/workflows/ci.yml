@@ -8,7 +8,7 @@ name: CI
 permissions:
   contents: read
 env:
-  SERVOX_CI_THROUGH: "2"
+  SERVOX_CI_THROUGH: "3"
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
