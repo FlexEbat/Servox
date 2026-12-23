@@ -1,0 +1,298 @@
+.account {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.account.task {
+  max-inline-size: 28rem;
+  padding: clamp(1rem, 3vw, 2rem);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+}
+.account.task h1 {
+  font-size: clamp(1.75rem, 2.4vw, 2rem);
+}
+.task > :not(:first-child) {
+  margin-block-start: 1rem;
+}
+.task .auth-form {
+  margin-block-start: 1.5rem;
+}
+.task > a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+}
+.account.workspace {
+  max-inline-size: 72rem;
+}
+.workspace > h1 + p {
+  margin-block: 0.5rem 1.5rem;
+}
+.profile-grid,
+.people-grid,
+.people-tools {
+  display: grid;
+  align-items: start;
+  gap: 1rem;
+}
+.profile-grid > *,
+.people-grid > *,
+.people-tools > * {
+  min-inline-size: 0;
+}
+.workspace .auth-form {
+  max-inline-size: 30rem;
+}
+.auth-form {
+  display: grid;
+  gap: 0.875rem;
+  align-items: start;
+}
+.auth-form button[type="submit"] {
+  justify-self: start;
+}
+.auth-form .field {
+  margin: 0;
+}
+.auth-form > button:not(:first-child) {
+  margin-block-start: 0.25rem;
+}
+.account
+  .field
+  > :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  width: 100%;
+}
+.account .inline-controls {
+  align-items: stretch;
+  gap: 0.5rem;
+}
+.account .inline-controls input {
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+}
+.account .inline-controls button {
+  flex: 0 1 auto;
+}
+.account .field small {
+  overflow-wrap: break-word;
+}
+.account code,
+.recovery-field textarea,
+.account input[readonly] {
+  font-family: var(--mono);
+}
+.account code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.recovery-field .field {
+  margin: 0;
+}
+.recovery-field textarea {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+.auth-qr {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+.identity-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+.identity-line strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.role-badge {
+  display: inline-block;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  padding: 0.125rem 0.5rem;
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+}
+.account [role="status"] {
+  color: var(--good);
+}
+.profile-sessions,
+.people-tools,
+.session-exit,
+.temporary-notice {
+  margin-block-start: 1rem;
+}
+.record-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.record-list > li + li {
+  border-block-start: 1px solid var(--border);
+}
+.record-list > li {
+  padding-block: 0.75rem;
+}
+.record-list > li:first-child {
+  padding-block-start: 0;
+}
+.record-list > li:last-child {
+  padding-block-end: 0;
+}
+.session-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.5rem 1rem;
+}
+.session-data {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+}
+.session-device,
+.session-time {
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.session-time summary {
+  display: list-item;
+  padding-block: 0.25rem;
+  cursor: pointer;
+  min-block-size: 1.5rem;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+}
+.session-data time,
+.session-time span {
+  font-variant-numeric: tabular-nums;
+}
+.session-time span {
+  display: block;
+  margin-inline-start: 1rem;
+}
+.person-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+}
+.person-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.625rem;
+  min-inline-size: 0;
+}
+.person-meta .person-state {
+  flex-basis: 100%;
+}
+.jump-link {
+  display: inline-block;
+  min-block-size: 1.5rem;
+}
+.person-row .pick-person {
+  width: 100%;
+  text-align: start;
+  color: var(--accent);
+  background: transparent;
+  border-color: var(--control-border);
+}
+.person-row .pick-person[aria-current="true"] {
+  border-color: var(--accent);
+  background: var(--raised);
+}
+.person-row .pick-person[aria-current="true"]::before {
+  content: "";
+  display: inline-block;
+  inline-size: 0.625rem;
+  block-size: 0.1875rem;
+  margin-inline-end: 0.375rem;
+  background: currentColor;
+  vertical-align: middle;
+}
+.person-state {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.person-state.blocked {
+  color: var(--warn);
+}
+.person-details {
+  align-self: stretch;
+  min-inline-size: 0;
+}
+.person-details > .card {
+  min-block-size: 100%;
+}
+.detail-hint {
+  display: grid;
+  align-content: start;
+}
+.detail-hint p {
+  max-inline-size: 46ch;
+}
+.management-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+.management-actions > p {
+  flex-basis: 100%;
+}
+.account .management-actions .auth-form,
+.record-list .auth-form,
+.session-exit .auth-form {
+  margin: 0;
+}
+.account .session-exit {
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+.action-notice {
+  margin-block: 1rem;
+}
+@media (min-width: 50rem) {
+  .profile-grid,
+  .people-tools {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .people-grid {
+    grid-template-columns: minmax(15rem, 0.85fr) minmax(0, 1.15fr);
+  }
+}
+@media (max-width: 39.9375rem) {
+  .session-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .session-time summary {
+    min-block-size: 2.75rem;
+  }
+  .person-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .person-meta .person-state {
+    flex-basis: auto;
+  }
+  .account .inline-controls input {
+    min-width: min(100%, 8rem);
+  }
+}
+
+.account p.record-loading {
+  color: var(--muted);
+  min-block-size: 4rem;
+  padding: 0.5rem 0.75rem;
+  border-inline-start: 2px solid var(--control-border);
+}

@@ -1,0 +1,506 @@
+@import "./primitives.css";
+@import "./accounts.css";
+
+/* Signal Desk. Charts and terminals read resolved custom properties as literal colors. */
+:root {
+  color-scheme: dark;
+  --page: #111c24;
+  --light-page: #eff4f5;
+  --surface: #182934;
+  --light-surface: #ffffff;
+  --raised: #203541;
+  --light-raised: #e6eff2;
+  --fg: #ecf3f4;
+  --light-fg: #112e3b;
+  --muted: #abc0ca;
+  --light-muted: #45616d;
+  --border: #344b55;
+  --light-border: #c2d3da;
+  --control-border: #79939f;
+  --light-control-border: #597782;
+  --accent: #81cee1;
+  --light-accent: #006581;
+  --ink: #10303d;
+  --light-ink: #ffffff;
+  --focus: #a5e4f0;
+  --light-focus: #065a75;
+  --good: #93d9ab;
+  --light-good: #216345;
+  --warn: #f6c779;
+  --light-warn: #795007;
+  --bad: #ffaca6;
+  --light-bad: #a3272e;
+  --danger-ink: #301419;
+  --light-danger-ink: #ffffff;
+  --chart-0: #81cee1;
+  --light-chart-0: #006581;
+  --chart-1: #c9b4f1;
+  --light-chart-1: #704c9c;
+  --chart-2: #f6c779;
+  --light-chart-2: #795007;
+  --chart-3: #a5befa;
+  --light-chart-3: #395ca5;
+  --chart-fill-0: #81cee12d;
+  --light-chart-fill-0: #00658123;
+  --chart-fill-1: #c9b4f12d;
+  --light-chart-fill-1: #704c9c23;
+  --chart-fill-2: #f6c7792d;
+  --light-chart-fill-2: #79500723;
+  --chart-fill-3: #a5befa2d;
+  --light-chart-fill-3: #395ca523;
+  --scrim: #07131bb8;
+  --light-scrim: #112e3b80;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: var(--light-page);
+  --surface: var(--light-surface);
+  --raised: var(--light-raised);
+  --fg: var(--light-fg);
+  --muted: var(--light-muted);
+  --border: var(--light-border);
+  --control-border: var(--light-control-border);
+  --accent: var(--light-accent);
+  --ink: var(--light-ink);
+  --focus: var(--light-focus);
+  --good: var(--light-good);
+  --warn: var(--light-warn);
+  --bad: var(--light-bad);
+  --danger-ink: var(--light-danger-ink);
+  --chart-0: var(--light-chart-0);
+  --chart-1: var(--light-chart-1);
+  --chart-2: var(--light-chart-2);
+  --chart-3: var(--light-chart-3);
+  --chart-fill-0: var(--light-chart-fill-0);
+  --chart-fill-1: var(--light-chart-fill-1);
+  --chart-fill-2: var(--light-chart-fill-2);
+  --chart-fill-3: var(--light-chart-fill-3);
+  --scrim: var(--light-scrim);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --page: var(--light-page);
+    --surface: var(--light-surface);
+    --raised: var(--light-raised);
+    --fg: var(--light-fg);
+    --muted: var(--light-muted);
+    --border: var(--light-border);
+    --control-border: var(--light-control-border);
+    --accent: var(--light-accent);
+    --ink: var(--light-ink);
+    --focus: var(--light-focus);
+    --good: var(--light-good);
+    --warn: var(--light-warn);
+    --bad: var(--light-bad);
+    --danger-ink: var(--light-danger-ink);
+    --chart-0: var(--light-chart-0);
+    --chart-1: var(--light-chart-1);
+    --chart-2: var(--light-chart-2);
+    --chart-3: var(--light-chart-3);
+    --chart-fill-0: var(--light-chart-fill-0);
+    --chart-fill-1: var(--light-chart-fill-1);
+    --chart-fill-2: var(--light-chart-fill-2);
+    --chart-fill-3: var(--light-chart-fill-3);
+    --scrim: var(--light-scrim);
+  }
+}
+
+:root {
+  font:
+    100%/1.5 system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --control-radius: 0.375rem;
+  --panel-radius: 0.625rem;
+  --gutter: clamp(1rem, 3vw, 2rem);
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--fg);
+}
+main,
+.bar {
+  max-inline-size: 80rem;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+main {
+  min-block-size: 60vh;
+  padding-block: clamp(2rem, 5vw, 3rem) 3rem;
+}
+main:focus:not(:focus-visible) {
+  outline: none;
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+h1,
+h2 {
+  overflow-wrap: anywhere;
+}
+h1 {
+  font-size: clamp(1.75rem, 1.5rem + 1vw, 2.25rem);
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+  font-weight: 680;
+}
+h2 {
+  font-size: 1.25rem;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  font-weight: 650;
+}
+p {
+  color: var(--muted);
+  max-inline-size: 72ch;
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 0.19em;
+  text-decoration-thickness: 1px;
+}
+a:hover {
+  text-decoration-thickness: 2px;
+}
+button,
+select {
+  font: inherit;
+  cursor: pointer;
+}
+button {
+  background: var(--accent);
+  color: var(--ink);
+  border: 1px solid transparent;
+  min-block-size: 2.5rem;
+  min-inline-size: 1.5rem;
+  max-inline-size: 100%;
+  border-radius: var(--control-radius);
+  padding: 0.45rem 0.875rem;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+button.secondary {
+  color: var(--fg);
+  background: transparent;
+  border-color: var(--control-border);
+}
+button.danger {
+  background: var(--bad);
+  color: var(--danger-ink);
+}
+button.danger-outline {
+  color: var(--bad);
+  background: transparent;
+  border-color: var(--bad);
+}
+button:not(:disabled):hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+button:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+button:disabled[aria-busy="true"] {
+  cursor: progress;
+}
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+:where(button, select, input, textarea, a, summary) {
+  scroll-margin-block: 0.875rem;
+}
+[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+[role="alert"] {
+  color: var(--bad);
+}
+.skip {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 0.5rem;
+  inset-inline-start: var(--gutter);
+  transform: translateY(-200%);
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--control-radius);
+}
+.skip:focus {
+  transform: none;
+}
+
+header {
+  border-block-end: 1px solid var(--border);
+  background: var(--surface);
+}
+.bar {
+  min-block-size: 4.25rem;
+  padding-block: 0.625rem;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 2rem;
+  row-gap: 0.5rem;
+}
+.brand {
+  display: inline-flex;
+  gap: 0.625rem;
+  align-items: center;
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.045em;
+}
+.mark {
+  display: inline-grid;
+  position: relative;
+  flex: none;
+  inline-size: 1.875rem;
+  block-size: 1.875rem;
+  border-radius: var(--control-radius);
+  background: var(--accent);
+  color: var(--ink);
+}
+.mark::before,
+.mark::after {
+  content: "";
+  position: absolute;
+  inline-size: 0.82rem;
+  block-size: 0.25rem;
+  border-radius: 1px;
+  background: currentColor;
+}
+.mark::before {
+  inset-inline-start: 0.42rem;
+  inset-block-start: 0.59rem;
+}
+.mark::after {
+  inset-inline-start: 0.64rem;
+  inset-block-start: 0.97rem;
+}
+.bar nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: center;
+}
+.bar nav a {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.5rem;
+  padding-inline: 0.5rem;
+  font-size: 0.9375rem;
+  color: var(--muted);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.bar nav a:hover {
+  color: var(--fg);
+}
+.bar nav [aria-current="page"] {
+  color: var(--accent);
+  font-weight: 650;
+}
+.bar nav [aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0.5rem;
+  inset-block-end: 0.125rem;
+  inline-size: 1.25rem;
+  block-size: 0.1875rem;
+  background: currentColor;
+  border-radius: 1px;
+}
+.theme {
+  margin-inline-start: auto;
+}
+.theme .field {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0;
+}
+.theme label {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.theme select {
+  inline-size: auto;
+  min-block-size: 2.5rem;
+}
+
+.overview {
+  max-inline-size: 60rem;
+}
+.page-lede {
+  margin-block: 0.5rem 1.5rem;
+}
+.card {
+  padding: clamp(1rem, 2.5vw, 1.5rem);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  min-inline-size: 0;
+}
+.card h2 {
+  margin-block-end: 1rem;
+}
+.card-body {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+}
+.card-body > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.card-body > button {
+  justify-self: start;
+}
+.health-strip .card {
+  position: relative;
+  padding-inline-start: clamp(1.25rem, 3vw, 2rem);
+}
+.health-strip .card::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 1rem;
+  inline-size: 3px;
+  background: var(--control-border);
+  border-radius: 0 2px 2px 0;
+}
+.health-strip h2 {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--muted);
+  margin-block-end: 0.25rem;
+}
+.health-strip .card-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+}
+.result {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-block-size: 1.5rem;
+}
+.health-strip .result {
+  font-size: clamp(1.125rem, 2vw, 1.375rem);
+  font-weight: 630;
+  line-height: 1.3;
+}
+.result i {
+  inline-size: 0.625rem;
+  block-size: 0.625rem;
+  flex: none;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.result i.online {
+  color: var(--good);
+  background: currentColor;
+}
+.result i.offline {
+  color: var(--bad);
+  border-radius: 2px;
+  background: currentColor;
+}
+.overview-access {
+  margin-block-start: 1rem;
+}
+.overview-access a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  background: var(--accent);
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: var(--control-radius);
+  font-weight: 650;
+}
+.overview-access a:hover {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.overview-access .direction {
+  text-decoration: none;
+}
+
+@media (max-width: 39.9375rem) {
+  .bar {
+    align-items: center;
+    gap: 0.25rem 1rem;
+    padding-block: 0.75rem;
+  }
+  .bar nav {
+    flex: 1 1 auto;
+  }
+  .theme {
+    margin-inline-start: 0;
+    flex-basis: 100%;
+  }
+  .theme label {
+    min-inline-size: 2.25rem;
+  }
+  .health-strip .card-body {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+@media (max-width: 39.9375rem), (pointer: coarse) {
+  button,
+  .bar nav a,
+  .overview-access a,
+  .theme select,
+  :where(input:not([type="checkbox"], [type="radio"]), select, summary) {
+    min-block-size: 2.75rem;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Apply the text and fill of each theme together. Cross-fading opposite
+     pairs produces a gray-on-gray frame even when both endpoints pass AA. */
+  button,
+  .overview-access a {
+    transition: box-shadow 0.12s;
+  }
+}
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
+  .mark {
+    border: 1px solid CanvasText;
+  }
+  .mark::before,
+  .mark::after,
+  .bar nav [aria-current="page"]::after,
+  .health-strip .card::before {
+    background: CanvasText;
+  }
+  .result i {
+    border-color: CanvasText;
+  }
+}

@@ -1,0 +1,59 @@
+version: "2"
+run:
+  timeout: 5m
+  relative-path-mode: gomod
+linters:
+  default: none
+  enable: [govet, staticcheck, errcheck, gosec, godox, forbidigo, depguard]
+  settings:
+    errcheck:
+      check-type-assertions: false
+    godox:
+      keywords: [TODO, FIXME]
+    forbidigo:
+      forbid:
+        - pattern: '^.*\.(Skip|Skipf|SkipNow)$'
+          msg: Do not silently skip a test.
+        - pattern: '^http\.(Client|DefaultClient|NewRequest|NewRequestWithContext|Transport|DefaultTransport|RoundTripper|Get|Head|Post|PostForm)$'
+          pkg: '^net/http$'
+          msg: Route outbound HTTP through internal/netguard.
+        - pattern: '^ssh\.Session\.(Run|Start|Output|CombinedOutput)$'
+          pkg: '^golang\.org/x/crypto/ssh$'
+          msg: SSH session methods are restricted to internal/sshx.
+      analyze-types: true
+    depguard:
+      rules:
+        storage:
+          files: ["$all", "!**/internal/store/**"]
+          deny:
+            - pkg: database/sql$
+              desc: SQL belongs in internal/store.
+            - pkg: modernc.org/sqlite
+              desc: The SQLite driver belongs in internal/store.
+        process:
+          files: ["$all", "!**/internal/ansible/**", "!**/scripts/**"]
+          deny:
+            - pkg: os/exec$
+              desc: Process execution is restricted.
+        weak-digests:
+          files: ["$all", "!**/internal/totp/**"]
+          deny:
+            - pkg: crypto/md5$
+              desc: Weak digests are forbidden.
+            - pkg: crypto/sha1$
+              desc: SHA-1 is permitted only for documented TOTP compatibility.
+        ssh:
+          files: ["$all", "!**/internal/sshx/**"]
+          deny:
+            - pkg: golang.org/x/crypto/ssh
+              desc: SSH belongs in internal/sshx.
+  exclusions:
+    rules:
+      - path: ^internal/sshx/
+        linters: [forbidigo]
+        text: SSH session methods are restricted
+      - path: internal/netguard/
+        linters: [forbidigo]
+        text: Route outbound HTTP
+issues:
+  max-same-issues: 0
