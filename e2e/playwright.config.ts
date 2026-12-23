@@ -3,10 +3,12 @@ export default defineConfig({
   testDir: ".",
   testMatch: "**/*.spec.ts",
   workers: 1,
-  reporter: process.env.CI ? "list" : [
-    ["list"],
-    ["html", { outputFolder: "playwright-report", open: "never" }],
-  ],
+  reporter: process.env.CI
+    ? "list"
+    : [
+        ["list"],
+        ["html", { outputFolder: "playwright-report", open: "never" }],
+      ],
   globalSetup: "./global-setup.ts",
   use: {
     browserName: "chromium",

@@ -86,7 +86,13 @@ func TestS0B_10Testhost(t *testing.T) {
 	defer func() { _ = session.Close() }()
 	out, err := session.Output("servox-testhost-check")
 	if err != nil {
-		t.Fatal(err)
+		tag := strings.TrimPrefix(strings.TrimSpace(string(out)), "servox-testhost: refusal/")
+		switch tag {
+		case "command", "identity", "init", "sudo-terminal", "sudo-policy", "sudo-runtime", "sudo-pam", "sudo-platform", "sudo-other":
+			t.Fatalf("private fixture refused its fixed health check: %s (%v)", tag, err)
+		default:
+			t.Fatalf("fixed health check failed before a recognized fixture diagnostic: %v", err)
+		}
 	}
 	if strings.TrimSpace(string(out)) != "servox-testhost: key, systemd, sudo OK" {
 		t.Fatal("unexpected response from the private test fixture")
