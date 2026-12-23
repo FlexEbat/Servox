@@ -94,16 +94,18 @@
   }
 </script>
 <p class="identity-line"><strong>{me.user.username}</strong><span class="role-badge">{tr(me.user.role)}</span></p>
+<p class="identity-access"><a href="/tokens">{tr('tokensFromProfile')}</a></p>
 <div class="profile-grid">
   <Card title={tr('profilePrefs')}>
     <AuthForm fields={[{key:'display_name',label:'display_name'},{key:'locale',label:'locale',choices:['ru','en']},{key:'theme',label:'theme',choices:['system','dark','light']},{key:'timezone',label:'timezone'}]} initial={{display_name:me.user.display_name,locale:me.user.locale,theme:me.user.theme,timezone:me.user.timezone}} label="save" submit={save}/>
     {#if message}<p role="status">{message}</p>{/if}
   </Card>
-  <Card title={tr('changePw')}>
+  {#if me.user.auth_source!=='oidc'}<Card title={tr('changePw')}>
     <AuthForm fields={[{key:'password',label:'password',secret:true,auto:'current-password'},{key:'new_password',label:'new_password',secret:true,auto:'new-password'}]} label="changePw" submit={async body=>{await api('/me/password',{method:'PUT',body});message=tr('done');await load()}}/>
   </Card>
+  {/if}
   {#if me.user.totp_enabled}
-    <ConfirmStep/>
+    <ConfirmStep {me}/>
     <Card title={tr('recoveryTitle')}>
       <AuthForm fields={[]} label="regen" tone="secondary" submit={async()=>{codes=(await api<{recovery_codes:string[]}>('/me/recovery-codes',{method:'POST'}))?.recovery_codes??[]}}/>
       {#if codes.length}<RecoverySheet {codes} dismiss={()=>codes=[]}/>{/if}

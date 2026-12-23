@@ -3,6 +3,7 @@ export interface Person {
   id: string;
   username: string;
   role: "viewer" | "operator" | "admin";
+  auth_source?: "local" | "oidc";
   display_name: string;
   email: string;
   locale: string;

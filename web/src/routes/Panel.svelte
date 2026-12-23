@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import AppShell from "../lib/ui/AppShell.svelte";
-  import Card from "../lib/ui/Card.svelte";
+  import Audit from "./audit/Audit.svelte";
+  import Tokens from "./tokens/Tokens.svelte";
+  import Settings from "./settings/Settings.svelte";
   import AuthForm from "./AuthForm.svelte";
   import FormField from "../lib/ui/FormField.svelte";
   import RecoverySheet from "./RecoverySheet.svelte";
@@ -16,6 +18,8 @@
   let { path }: { path: string } = $props();
   let screen = $state<TextKey>("load"),
     me = $state<Me>(),
+    oidcEnabled = $state(false),
+    localLoginEnabled = $state(true),
     enrollment = $state<{ manual_key: string; qr: string }>(),
     codes = $state<string[]>([]),
     problem = $state("");
@@ -51,10 +55,16 @@
     me = v;
     if (v.user.must_change_password) screen = "changePw";
     else if (v.needs_enrollment) screen = "enroll";
-    else if (path === "/users" && v.user.role === "admin") screen = "users";
-    else if (path === "/users") {
-      screen = "authProblem";
-      problem = errorText("ru", "forbidden");
+    else if (path === "/users" || path === "/audit" || path === "/settings") {
+      if (v.user.role === "admin")
+        screen =
+          path === "/users" ? "users" : path === "/audit" ? "audit" : "settings";
+      else {
+        screen = "authProblem";
+        problem = errorText("ru", "forbidden");
+      }
+    } else if (path === "/tokens") {
+      screen = "tokens";
     } else if (path === "/profile") {
       screen = "profile";
     } else {
@@ -65,7 +75,13 @@
     screen = "load";
     problem = "";
     try {
-      const status = await api<{ needs_setup: boolean }>("/setup/status");
+      const status = await api<{
+        needs_setup: boolean;
+        oidc_enabled?: boolean;
+        local_login_enabled?: boolean;
+      }>("/setup/status");
+      oidcEnabled = status?.oidc_enabled === true;
+      localLoginEnabled = status?.local_login_enabled !== false;
       if (path === "/") {
         // Keep the overview public. Only a real session determines private links.
         if (status && !status.needs_setup) me = await api<Me>("/auth/me");
@@ -160,20 +176,23 @@
           ...(me.user.role === "admin" &&
           !me.user.must_change_password &&
           !me.needs_enrollment
-            ? [{ href: "/users", label: tr("users"), current: path === "/users" }]
+            ? (["users", "audit", "settings"] as const).map((item) => ({
+                href: "/" + item,
+                label: tr(item),
+                current: path === "/" + item,
+              }))
             : []),
         ]
       : []),
   ]);
 </script>
-<svelte:head><title>{tr('title').replace('{section}',tr(screen))}</title></svelte:head>
 {#if path==='/'}
 <AppShell {nav} signedIn={!!me} locale={me?.user.locale} profileTheme={me?.user.theme}/>
-{:else}<AppShell {nav} locale={me?.user.locale} profileTheme={me?.user.theme}>{#snippet content()}
-<div class={["account", screen==="profile"||screen==="users" ? "workspace" : "task"]}><h1>{tr(screen)}</h1>
+{:else}<AppShell {nav} section={tr(screen)} locale={me?.user.locale} profileTheme={me?.user.theme}>{#snippet content()}
+<div class={["account", ["profile","users","audit","tokens","settings"].includes(screen) ? "workspace" : "task"]}><h1>{tr(screen)}</h1>
 {#if screen==='load'}<p role="status">{tr('load')}</p>
 {:else if screen==='setup'}<Setup submit={setup}/>
-{:else if screen==='login'}<Login submit={login}/>
+{:else if screen==='login'}<Login submit={login} {oidcEnabled} {localLoginEnabled} {next}/>
 {:else if screen==='second'}<Login factor submit={second}/>
 {:else if screen==='changePw'}<p>{tr('tempHint')}</p><AuthForm fields={pwFields} label="changePw" submit={change}/>
 {:else if screen==='enroll'}<p>{tr('enrollHint')}</p>
@@ -181,7 +200,10 @@
 <img class="auth-qr" src={enrollment.qr} alt={tr('qrAlt')} width="240" height="240"/><FormField label={tr('manualKey')}>{#snippet children(id,help)}<input {id} value={enrollment?.manual_key??''} aria-describedby={help} readonly spellcheck={false} autocomplete="off"/>{/snippet}</FormField><AuthForm fields={[{...otp,label:'totpOnly'}]} label="confirmCode" submit={enable}/>{/if}
 {:else if screen==='recoveryTitle'}<RecoverySheet {codes} dismiss={()=>{codes=[];location.assign(next)}}/>
 {:else if screen==='profile'&&me}<Profile {me} reload={current} enroll={()=>{enrollment=undefined;screen='enroll'}} {logout}/>
-{:else if screen==='users'&&me}<Users/>
+{:else if screen==='users'&&me}<Users {me}/>
+{:else if screen==='audit'&&me}<Audit {me}/>
+{:else if screen==='tokens'&&me}<Tokens {me}/>
+{:else if screen==='settings'&&me}<Settings {me}/>
 {:else}<p role="alert">{problem}</p><button onclick={()=>void initialize()}>{tr('refresh')}</button>{/if}
 {#if me&&screen!=='profile'&&screen!=='recoveryTitle'}<div class="session-exit"><AuthForm fields={[]} label="signout" tone="secondary" submit={logout}/></div>{/if}
 </div>{/snippet}</AppShell>{/if}

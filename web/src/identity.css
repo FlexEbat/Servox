@@ -1,0 +1,130 @@
+.identity-stack,
+.identity-form {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+}
+.identity-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem 1.5rem;
+  align-items: start;
+}
+.identity-wide {
+  grid-column: 1/-1;
+}
+.identity-fields .field {
+  margin: 0;
+}
+.identity-fields .range {
+  margin: 0 0 0.5rem;
+}
+.identity-actions,
+.token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+.identity-group {
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+}
+.identity-group legend {
+  color: var(--fg);
+  font-weight: 620;
+  padding-inline: 0.35rem;
+}
+.identity-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0.5rem 0 1rem;
+}
+.identity-facts dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.identity-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.event-index {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.25fr) minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.5rem 0.75rem;
+}
+.event-index time,
+.token-row,
+.record-details {
+  font-variant-numeric: tabular-nums;
+}
+.record-details > summary {
+  display: list-item;
+  cursor: pointer;
+  min-block-size: 2.5rem;
+  padding-block: 0.5rem;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.role-badge.result-ok {
+  color: var(--good);
+}
+.role-badge.result-problem {
+  color: var(--warn);
+}
+.identity-access {
+  margin-block: 0 1rem;
+}
+.identity-link,
+.identity-access a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+  justify-self: start;
+}
+.one-time-panel {
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--panel-radius);
+}
+.one-time-panel input {
+  font-family: var(--mono);
+}
+.identity-stack output {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 639px) {
+  .event-index {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+  }
+  .event-index strong,
+  .event-index time {
+    flex-basis: 100%;
+  }
+  .identity-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .identity-group {
+    padding: 0.75rem;
+  }
+  .identity-records > li {
+    padding: 1rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--panel-radius);
+    margin-block: 0.5rem;
+  }
+  .record-details > summary {
+    min-block-size: 2.75rem;
+  }
+  .identity-fields .range {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
