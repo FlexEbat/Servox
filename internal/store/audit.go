@@ -13,6 +13,7 @@ import (
 var errAudit = errors.New("inconsistent audit history")
 
 const auditFields = "id,at,actor_type,COALESCE(actor_id,0),actor_name,action,entity_type,COALESCE(entity_id,0),COALESCE(server_id,0),ip,result,details,prev_hash,hash"
+const chronologicalAudit = "SELECT " + auditFields + " FROM audit_event ORDER BY id"
 
 func (t *AuthTx) checkpoint(k string) (audit.Checkpoint, error) {
 	v, e := t.Meta(k)
@@ -109,7 +110,7 @@ func (t *AuthTx) VerifyAuditChain() (audit.Verification, error) {
 	if e != nil {
 		return v, e
 	}
-	rows, e := t.db.QueryContext(t.ctx, "SELECT "+auditFields+" FROM audit_event ORDER BY id")
+	rows, e := t.db.QueryContext(t.ctx, chronologicalAudit)
 	if e != nil {
 		return v, e
 	}

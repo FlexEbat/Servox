@@ -25,7 +25,7 @@ func (t *AuthTx) OIDCIdentity(id int64) (string, string, error) {
 	return i, s, e
 }
 func (t *AuthTx) UserByOIDC(issuer, sub string) (User, bool, error) {
-	return scanUser(t.db.QueryRowContext(t.ctx, "SELECT "+userFields+" FROM user WHERE auth_source='oidc' AND oidc_issuer=? AND oidc_subject=?", issuer, sub))
+	return scanUser(t.db.QueryRowContext(t.ctx, findOIDCUser, issuer, sub))
 }
 func (t *AuthTx) CreateOIDC(in validate.UserInput, role Role, issuer, sub string, now time.Time) (User, error) {
 	u, e := t.CreateUser(NewUser{Profile: in, Role: role}, now)

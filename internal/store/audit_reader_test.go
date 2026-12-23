@@ -29,7 +29,7 @@ func TestS3_4IteratorErrorsAreNotIntegrityVerdicts(t *testing.T) {
 		t.Fatal(e)
 	}
 	if e := s.AuthTransaction(t.Context(), func(tx *AuthTx) error {
-		rows, e := tx.db.QueryContext(tx.ctx, "SELECT "+auditFields+" FROM audit_event ORDER BY id")
+		rows, e := tx.db.QueryContext(tx.ctx, chronologicalAudit)
 		if e != nil {
 			return e
 		}
