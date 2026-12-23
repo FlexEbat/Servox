@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"servox/internal/audit"
 	"servox/internal/secrets"
 	"servox/internal/store"
 	"servox/internal/validate"
@@ -12,20 +14,22 @@ import (
 )
 
 type Input struct {
-	Token       string     `json:"token"`
-	Username    string     `json:"username"`
-	Password    string     `json:"password"`
-	NewPassword string     `json:"new_password"`
-	Code        string     `json:"code"`
-	DisplayName *string    `json:"display_name"`
-	Email       *string    `json:"email"`
-	Role        *string    `json:"role"`
-	Locale      *string    `json:"locale"`
-	Theme       *string    `json:"theme"`
-	Timezone    *string    `json:"timezone"`
-	Disabled    *bool      `json:"disabled"`
-	ID          string     `json:"-"`
-	Page        store.Page `json:"-"`
+	Identity    map[string]json.RawMessage `json:"-"`
+	Filter      audit.Filter               `json:"-"`
+	Token       string                     `json:"token"`
+	Username    string                     `json:"username"`
+	Password    string                     `json:"password"`
+	NewPassword string                     `json:"new_password"`
+	Code        string                     `json:"code"`
+	DisplayName *string                    `json:"display_name"`
+	Email       *string                    `json:"email"`
+	Role        *string                    `json:"role"`
+	Locale      *string                    `json:"locale"`
+	Theme       *string                    `json:"theme"`
+	Timezone    *string                    `json:"timezone"`
+	Disabled    *bool                      `json:"disabled"`
+	ID          string                     `json:"-"`
+	Page        store.Page                 `json:"-"`
 }
 type access struct {
 	u   store.User
@@ -35,7 +39,7 @@ type access struct {
 }
 
 func (a access) restricted() bool {
-	return a.u.MustChangePassword || a.p.Require2FA && !a.u.TOTPEnabled
+	return a.u.MustChangePassword || needsEnrollment(a.u, a.p)
 }
 
 // authorized uses a short transaction. A nil action is only a preflight: the
@@ -69,6 +73,10 @@ func (s *Service) authorized(ctx context.Context, raw, op string, act func(*stor
 			_, e = t.DeleteSession(ss.ID, ss.UserID)
 			return e
 		}
+		if e = applyOIDCPolicy(t, u, &p); e != nil {
+			return e
+		}
+		markActor(ctx, "user", u.ID, u.Username)
 		a := access{u, ss, p, now}
 		if a.restricted() {
 			allowed := op == "me" || op == "logout" || (u.MustChangePassword && op == "password") || (!u.MustChangePassword && (op == "enroll" || op == "enable"))
@@ -76,7 +84,7 @@ func (s *Service) authorized(ctx context.Context, raw, op string, act func(*stor
 				return deny(403, "step_up_required")
 			}
 		}
-		if strings.HasPrefix(op, "users.") && u.Role != store.RoleAdmin {
+		if (strings.HasPrefix(op, "users.") || strings.HasPrefix(op, "audit.") || strings.HasPrefix(op, "settings.")) && u.Role != store.RoleAdmin {
 			return deny(403, "forbidden")
 		}
 		if act == nil {
@@ -90,7 +98,7 @@ func (s *Service) authorized(ctx context.Context, raw, op string, act func(*stor
 	return err
 }
 func (a access) requireStep() error {
-	if !a.u.TOTPEnabled || !a.now.Before(a.s.StepUpUntil) {
+	if (!a.u.TOTPEnabled && (a.u.AuthSource != "oidc" || !a.p.trustIDP)) || !a.now.Before(a.s.StepUpUntil) {
 		return deny(403, "step_up_required")
 	}
 	return nil
@@ -131,6 +139,9 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 			}
 		}
 		result, e = s.perform(t, a, op, in)
+		if e == nil {
+			e = s.event(t, ctx, "", "ok", 0)
+		}
 		if sensitive {
 			if e == nil {
 				return t.DeletePre(scope)
@@ -147,15 +158,24 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 	if e == nil {
 		e = rejected
 	}
-	return result, e
+	if e != nil {
+		return Result{}, e
+	}
+	return result, nil
 }
 func (s *Service) perform(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 	var out Result
 	u := a.u
 	switch op {
 	case "me":
-		out.Data = map[string]any{"user": u.UserView, "policies": a.p, "needs_enrollment": a.p.Require2FA && !u.TOTPEnabled, "step_up_until": a.s.StepUpUntil}
+		out.Data = map[string]any{"user": u.UserView, "policies": a.p, "needs_enrollment": needsEnrollment(u, a.p), "step_up_until": a.s.StepUpUntil}
 		return out, nil
+	case "settings.get", "settings.patch", "settings.oidc.get", "settings.oidc.put":
+		return s.settings(t, a, op, in)
+	case "audit.list", "audit.verify":
+		return s.auditRead(t, a, op, in)
+	case "tokens.list", "tokens.create", "tokens.delete":
+		return s.tokens(t, a, op, in)
 	case "logout":
 		_, e := t.DeleteSession(a.s.ID, u.ID)
 		out.Clear = true
@@ -230,6 +250,18 @@ func (s *Service) perform(t *store.AuthTx, a access, op string, in Input) (Resul
 			return out, e
 		}
 		u.TOTPEnabled = true
+		// Completing enrollment finishes the OIDC login. Changing the provider
+		// invalidates its sessions in the same transaction, so this session is
+		// bound to the current issuer configuration.
+		if u.AuthSource == "oidc" {
+			st, err := readOIDC(t)
+			if err != nil {
+				return out, err
+			}
+			if err = recordVerified(t, st, u); err != nil {
+				return out, err
+			}
+		}
 		out, e = issue(t, u, a.p, Client{IP: a.s.IP, Agent: a.s.UserAgent}, a.now)
 		out.Data = map[string][]string{"recovery_codes": codes}
 		return out, e
@@ -425,6 +457,14 @@ func resetPassword(t *store.AuthTx, u store.User, pw string, now time.Time) (Res
 // held private data directory and master key before constructing this service.
 func (s *Service) LocalAdmin(ctx context.Context, op, name string) (Result, error) {
 	var out Result
+	if op == "enable-local-login" && name == "" {
+		return out, s.db.AuthTransaction(ctx, func(t *store.AuthTx) error {
+			if e := t.SetSettingJSON("auth.local_login_enabled", json.RawMessage("true")); e != nil {
+				return e
+			}
+			return s.event(t, ctx, "admin.enable_local_login", "ok", 0)
+		})
+	}
 	name, c := validate.Username(name)
 	if c != "" {
 		return out, validation(c, "username")
@@ -438,7 +478,10 @@ func (s *Service) LocalAdmin(ctx context.Context, op, name string) (Result, erro
 			if e != nil {
 				return e
 			}
-			return t.SetMeta("setup_active", "")
+			if e = t.SetMeta("setup_active", ""); e != nil {
+				return e
+			}
+			return s.event(t, ctx, "", "ok", 0)
 		}
 		u, ok, e := t.GetUserByUsername(name)
 		if e != nil {
@@ -448,16 +491,24 @@ func (s *Service) LocalAdmin(ctx context.Context, op, name string) (Result, erro
 			return deny(404, "not_found")
 		}
 		switch op {
+		case "enable-local-login":
+			if u.AuthSource != "local" || u.Disabled || u.Role != store.RoleAdmin {
+				return deny(409, "conflict_state")
+			}
+			e = t.SetSettingJSON("auth.local_login_enabled", json.RawMessage("true"))
 		case "reset-password":
 			out, e = resetPassword(t, u, "", now)
-			return e
 		case "unlock":
-			return t.ResetLoginFailures(u.ID)
+			e = t.ResetLoginFailures(u.ID)
 		case "disable-2fa":
-			return resetFactor(t, u.ID)
+			e = resetFactor(t, u.ID)
 		default:
 			return deny(404, "not_found")
 		}
+		if e != nil {
+			return e
+		}
+		return s.event(t, ctx, "", "ok", 0)
 	})
 	return out, e
 }

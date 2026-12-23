@@ -24,12 +24,12 @@ type KeyCheck interface {
 }
 
 var ErrWrongKey = errors.New("wrong master key")
-var ErrOpaqueOIDC = errors.New("cannot rotate a sealed OIDC configuration until its storage format is supported; data is unchanged")
+var ErrOpaqueOIDC = errors.New("cannot rotate a sealed OIDC configuration of an unrecognized format; data is unchanged")
 
-// Slice 3 owns OIDC's JSON shape and associated-data identity. Look only for
-// versioned opaque envelopes, including nested leaves, without reading or
-// reporting their values. Do not silently strand one under an old key.
-const opaqueOIDC = `SELECT 1 FROM setting AS s,json_tree(s.value) AS j WHERE s.key='oidc' AND j.type='text' AND j.atom GLOB 'v[0-9]*:*'`
+// Permit only the documented singleton ciphertext field. Use json_tree's
+// structural parent and key, not its presentation-dependent quoted full key.
+const knownOIDCRoot = `json_type(s.value,'$.format')='integer' AND json_extract(s.value,'$.format')=1 AND json_type(s.value,'$.generation')='text' AND json_type(s.value,'$.config')='object' AND NOT EXISTS(SELECT key FROM json_each(s.value) GROUP BY key HAVING COUNT(*)<>1)`
+const opaqueOIDC = `SELECT 1 FROM setting AS s,json_tree(s.value) AS j WHERE s.key='oidc' AND j.type='text' AND j.atom GLOB 'v[0-9]*:*' AND NOT(COALESCE((` + knownOIDCRoot + `),0) AND j.path='$' AND j.key='client_secret_enc')`
 
 // ManagedOpen holds a shared directory lock for serving, and an exclusive one
 // for offline rekey. An old-key process cannot resume writes after rotation.
@@ -99,6 +99,7 @@ const sealedRows = `SELECT 'user.totp_secret_enc' AS purpose,id,totp_secret_enc 
  UNION ALL SELECT 'channel.config_enc',id,config_enc FROM channel WHERE config_enc<>''
  UNION ALL SELECT 'ansible_project.git_key_enc',id,git_key_enc FROM ansible_project WHERE git_key_enc<>''
  UNION ALL SELECT 'ansible_project.vault_password_enc',id,vault_password_enc FROM ansible_project WHERE vault_password_enc<>''
+ UNION ALL SELECT 'oidc.client_secret_enc',0,json_extract(s.value,'$.client_secret_enc') FROM setting AS s WHERE s.key='oidc' AND (` + knownOIDCRoot + `) AND json_type(s.value,'$.client_secret_enc')='text' AND json_extract(s.value,'$.client_secret_enc')<>''
  UNION ALL SELECT 'meta.recovery_hmac',0,value FROM meta WHERE key='recovery_hmac'`
 
 func (s *Store) CheckKey(ctx context.Context, key KeyCheck) error {
@@ -362,4 +363,5 @@ UPDATE channel AS t SET config_enc=r.v FROM rekey_values AS r WHERE r.p='channel
 UPDATE ansible_project AS t SET git_key_enc=r.v FROM rekey_values AS r WHERE r.p='ansible_project.git_key_enc' AND r.id=t.id;
 UPDATE ansible_project AS t SET vault_password_enc=r.v FROM rekey_values AS r WHERE r.p='ansible_project.vault_password_enc' AND r.id=t.id;
 UPDATE meta AS t SET value=r.v FROM rekey_values AS r WHERE r.p='meta.recovery_hmac' AND r.id=0 AND t.key='recovery_hmac';
+UPDATE setting AS t SET value=json_set(value,'$.client_secret_enc',r.v) FROM rekey_values AS r WHERE r.p='oidc.client_secret_enc' AND r.id=0 AND t.key='oidc';
 DROP TABLE rekey_values;`

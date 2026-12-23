@@ -1,0 +1,83 @@
+package auth
+
+import (
+	"context"
+	"net/netip"
+	"servox/internal/audit"
+	"servox/internal/store"
+	"servox/internal/validate"
+	"strings"
+)
+
+func LocalAuditContext(ctx context.Context, op string) context.Context {
+	ctx = AuditContext(ctx, "admin."+strings.ReplaceAll(op, "-", "_"), "", "")
+	markActor(ctx, "system", 0, "cli")
+	return ctx
+}
+
+type eventKey struct{}
+type eventInfo struct {
+	enabled bool
+	record  audit.Record
+}
+
+func AuditContext(ctx context.Context, action, id, remote string) context.Context {
+	ip, e := netip.ParseAddr(remote)
+	addr := ""
+	if e == nil {
+		addr = ip.Unmap().String()
+	}
+	num, _ := validate.ParseID(id)
+	kind, _, _ := strings.Cut(action, ".")
+	return context.WithValue(ctx, eventKey{}, &eventInfo{action != "", audit.Record{Action: action, EntityType: kind, EntityID: num, ActorType: "anonymous", IP: addr}})
+}
+func markActor(ctx context.Context, typ string, id int64, name string) {
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok {
+		v.record.ActorType = typ
+		v.record.ActorID = id
+		v.record.ActorName = name
+	}
+}
+func (s *Service) event(t *store.AuthTx, ctx context.Context, override, result string, status int) error {
+	v, ok := ctx.Value(eventKey{}).(*eventInfo)
+	if !ok || (!v.enabled && result == "ok") {
+		return nil
+	}
+	r := v.record
+	if override != "" {
+		r.Action = override
+	}
+	if r.Action == "" {
+		r.Action = "access.denied"
+	}
+	r.At = stampTime(s.now())
+	r.Result = result
+	r.Details = audit.Details{Status: status}
+	_, e := t.AppendAudit(r)
+	return e
+}
+func (s *Service) FailedAudit(ctx context.Context, status int) error {
+	result := "error"
+	if status == 401 || status == 403 || status == 429 {
+		result = "denied"
+	}
+	action := ""
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && (v.record.Action == "auth.login" || v.record.Action == "auth.totp" || v.record.Action == "auth.oidc") {
+		action = "auth.login_failed"
+	}
+	return s.db.AuthTransaction(ctx, func(t *store.AuthTx) error { return s.event(t, ctx, action, result, status) })
+}
+func (s *Service) auditRead(t *store.AuthTx, a access, op string, in Input) (Result, error) {
+	var out Result
+	if a.u.Role != store.RoleAdmin {
+		return out, deny(403, "forbidden")
+	}
+	if op == "audit.verify" {
+		v, e := t.VerifyAuditChain()
+		out.Data = v
+		return out, e
+	}
+	v, n, e := t.ListAudit(in.Filter, in.Page)
+	out.Data = map[string]any{"items": v, "total": n}
+	return out, e
+}

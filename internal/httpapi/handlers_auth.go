@@ -15,12 +15,12 @@ import (
 	"strings"
 )
 
-type route struct{ method, path, op, fields string }
+type route struct{ method, path, op, fields, audit string }
 
-var authRoutes = slices.Concat(setupRoutes, loginRoutes, meRoutes, usersRoutes)
+var authRoutes = slices.Concat(setupRoutes, loginRoutes, meRoutes, usersRoutes, identityRoutes)
 
 var loginRoutes = []route{
-	{"POST", "auth/login", "login", "username password"}, {"POST", "auth/totp", "totp", "code"}, {"POST", "auth/logout", "logout", ""}, {"GET", "auth/me", "me", ""}, {"POST", "auth/step-up", "step", "password code"},
+	{"POST", "auth/login", "login", "username password", "auth.login"}, {"POST", "auth/totp", "totp", "code", "auth.totp"}, {"POST", "auth/logout", "logout", "", "auth.logout"}, {"GET", "auth/me", "me", "", ""}, {"POST", "auth/step-up", "step", "password code", "auth.step_up"},
 }
 
 func matchRoute(path, method string) (route, string, bool) {
@@ -68,10 +68,18 @@ func accessCookie(w http.ResponseWriter, base, value string, secure, clear bool)
 			path = "/api/v1/auth"
 		}
 	}
+	same := http.SameSiteStrictMode
+	if base == "servox_oidc" {
+		same = http.SameSiteLaxMode
+		age = 600
+		if !secure {
+			path = "/api/v1/auth/oidc"
+		}
+	}
 	if clear {
 		age = -1
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName(base, secure), Value: value, Path: path, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: age}) // #nosec G124 -- Secure on every TLS request; the documented loopback HTTP mode cannot store Secure cookies.
+	http.SetCookie(w, &http.Cookie{Name: cookieName(base, secure), Value: value, Path: path, HttpOnly: true, Secure: secure, SameSite: same, MaxAge: age}) // #nosec G124 -- Secure on every TLS request; the documented loopback HTTP mode cannot store Secure cookies.
 }
 func readCookie(r *http.Request, base string, secure bool) string {
 	cs := r.CookiesNamed(cookieName(base, secure))
@@ -110,6 +118,9 @@ func requestIP(r *http.Request, o Options) string {
 	return ip.String()
 }
 func readInput(r *http.Request, rt route, id string) (auth.Input, error) {
+	if identityRoute(rt.op) {
+		return identityInput(r, rt, id)
+	}
 	in := auth.Input{ID: id, Page: store.Page{Limit: 50}}
 	if rt.op == "sessions" || rt.op == "users.list" {
 		for _, v := range []struct {
@@ -235,11 +246,18 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 	secure := secureRequest(r, o)
 	input := func() (auth.Input, error) { return readInput(r, rt, id) }
 	client := auth.Client{IP: requestIP(r, o), Agent: r.UserAgent()}
+	destination := ""
 	switch rt.op {
 	case "status":
 		var b bool
 		b, e = s.NeedsSetup(ctx)
-		result.Data = map[string]bool{"needs_setup": b}
+		local, federated := true, false
+		if e == nil && !b {
+			local, federated, e = s.LoginMethods(ctx)
+		}
+		result.Data = map[string]bool{"needs_setup": b, "oidc_enabled": federated, "local_login_enabled": local}
+	case "oidc.start", "oidc.callback":
+		result, destination, e = oidcHTTP(w, r, secure, client, rt.op, s)
 	case "setup", "login", "totp":
 		var in auth.Input
 		in, e = input()
@@ -254,7 +272,17 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 			}
 		}
 	default:
-		result, e = s.Protected(ctx, readCookie(r, "servox_session", secure), rt.op, input)
+		if h, ok := r.Header["Authorization"]; ok {
+			if len(h) != 1 || len(r.Cookies()) != 0 || !strings.HasPrefix(h[0], "Bearer ") {
+				e = &auth.Fault{Status: 401, Code: "unauthenticated"}
+			} else {
+				result, e = s.Bearer(ctx, strings.TrimPrefix(h[0], "Bearer "), client.IP, rt.op, input)
+			}
+		} else if rt.op == "settings.oidc.test" {
+			result, e = s.TestOIDC(ctx, readCookie(r, "servox_session", secure), input)
+		} else {
+			result, e = s.Protected(ctx, readCookie(r, "servox_session", secure), rt.op, input)
+		}
 	}
 	if r.Method != "GET" || e != nil {
 		securityLog(o, rt.op, e == nil, r)
@@ -267,26 +295,39 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 		writeFieldError(w, r, f.Status, f.Code, f.Field)
 		return true
 	}
+	deliverAuth(w, rt.op, result, secure, destination)
+	return true
+}
+func deliverAuth(w http.ResponseWriter, op string, result auth.Result, secure bool, destination string) {
 	if result.Clear {
 		accessCookie(w, "servox_session", "", secure, true)
 		accessCookie(w, "servox_pre", "", secure, true)
 	}
+	if result.ClearPre {
+		accessCookie(w, "servox_pre", "", secure, true)
+	}
 	if result.Pre != "" {
 		accessCookie(w, "servox_pre", result.Pre, secure, false)
-		accessCookie(w, "servox_session", "", secure, true)
+		if !result.PreserveSession {
+			accessCookie(w, "servox_session", "", secure, true)
+		}
 	}
 	if result.Session != "" {
 		accessCookie(w, "servox_session", result.Session, secure, false)
 		accessCookie(w, "servox_pre", "", secure, true)
 	}
+	if destination != "" {
+		w.Header().Set("Location", destination)
+		w.WriteHeader(http.StatusSeeOther)
+		return
+	}
 	if result.Data == nil {
 		w.WriteHeader(http.StatusNoContent)
 	} else {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if rt.op == "setup" || rt.op == "users.create" {
+		if op == "setup" || op == "users.create" || op == "tokens.create" {
 			w.WriteHeader(201)
 		}
 		_ = json.NewEncoder(w).Encode(result.Data)
 	}
-	return true
 }

@@ -148,6 +148,25 @@ func (t *AuthTx) protectAdmin(old User, remove bool) error {
 	if n <= 1 {
 		return ErrLastAdmin
 	}
+	if old.AuthSource == "oidc" {
+		local, e := t.Setting("auth.local_login_enabled")
+		if e != nil {
+			return e
+		}
+		if local == "false" {
+			issuer, _, e := t.OIDCIdentity(old.ID)
+			if e != nil {
+				return e
+			}
+			n, e = t.CountOIDCAdmins(issuer)
+			if e != nil {
+				return e
+			}
+			if n <= 1 {
+				return ErrLastAdmin
+			}
+		}
+	}
 	return nil
 }
 func (t *AuthTx) UpdateUser(u User, p validate.UserInput, role Role, disabled bool, now time.Time) (User, bool, error) {

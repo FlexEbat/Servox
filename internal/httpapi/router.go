@@ -163,6 +163,18 @@ func middleware(o Options, next http.Handler) http.Handler {
 		id := rand.Text()
 		w.Header().Set("X-Request-ID", id)
 		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, id))
+		rt, entity, known := matchRoute(r.URL.Path, r.Method)
+		auditOn := known && rt.op != "" && o.Auth != nil
+		if auditOn {
+			r = r.WithContext(auth.AuditContext(r.Context(), rt.audit, entity, requestIP(r, o)))
+		}
+		fail := func(status int, code string) {
+			if auditOn && o.Auth.FailedAudit(r.Context(), status) != nil {
+				status = 500
+				code = "internal_error"
+			}
+			writeError(w, r, status, code)
+		}
 		defer func() {
 			if recover() != nil {
 				logger := o.Log
@@ -176,12 +188,12 @@ func middleware(o Options, next http.Handler) http.Handler {
 		}()
 		if !readMethod(r.Method) && r.Method != http.MethodOptions {
 			if !allowedMutation(r, o) {
-				writeError(w, r, http.StatusForbidden, "forbidden")
+				fail(http.StatusForbidden, "forbidden")
 				return
 			}
 		}
 		if r.ContentLength > o.MaxBodyBytes {
-			writeError(w, r, http.StatusRequestEntityTooLarge, "body_too_large")
+			fail(http.StatusRequestEntityTooLarge, "body_too_large")
 			return
 		}
 		if r.Body != nil {
@@ -193,9 +205,9 @@ func middleware(o Options, next http.Handler) http.Handler {
 				if err != nil {
 					var large *http.MaxBytesError
 					if errors.As(err, &large) {
-						writeError(w, r, http.StatusRequestEntityTooLarge, "body_too_large")
+						fail(http.StatusRequestEntityTooLarge, "body_too_large")
 					} else {
-						writeError(w, r, http.StatusBadRequest, "invalid_json")
+						fail(http.StatusBadRequest, "invalid_json")
 					}
 					return
 				}
@@ -205,6 +217,10 @@ func middleware(o Options, next http.Handler) http.Handler {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") || !readMethod(r.Method) {
 			reply := &pendingResponse{header: w.Header().Clone()}
 			next.ServeHTTP(reply, r)
+			if auditOn && reply.status >= 400 && o.Auth.FailedAudit(r.Context(), reply.status) != nil {
+				writeError(w, r, 500, "internal_error")
+				return
+			}
 			reply.commit(w)
 			return
 		}
@@ -218,8 +234,9 @@ func middleware(o Options, next http.Handler) http.Handler {
 func allowedMutation(r *http.Request, o Options) bool {
 	authorization := r.Header.Get("Authorization")
 	bearer := strings.HasPrefix(authorization, "Bearer ") && strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer ")) != ""
-	_, _, authRoute := matchRoute(r.URL.Path, r.Method)
-	if bearer && len(r.Cookies()) == 0 && (o.Auth == nil || !authRoute) {
+	rt, _, authRoute := matchRoute(r.URL.Path, r.Method)
+	public := rt.op == "login" || rt.op == "totp" || rt.op == "setup" || rt.op == "status"
+	if bearer && len(r.Cookies()) == 0 && (o.Auth == nil || !authRoute || !public) {
 		return true
 	}
 	origins := r.Header.Values("Origin")
