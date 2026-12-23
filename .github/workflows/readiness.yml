@@ -1,0 +1,20 @@
+name: Whole-project readiness
+"on":
+  workflow_dispatch:
+  schedule:
+    - cron: "49 5 * * 1"
+permissions:
+  contents: read
+jobs:
+  all-required-criteria:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Trace every required criterion, including future slices
+        run: |
+          echo "This is the strict whole-project trace, not the current-slice gate. Missing criteria fail this workflow." >> "$GITHUB_STEP_SUMMARY"
+          make criteria
