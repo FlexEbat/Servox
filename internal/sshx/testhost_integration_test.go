@@ -69,39 +69,39 @@ func TestS0B_10Testhost(t *testing.T) {
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("could not open disposable SSH key directory")
 	}
 	defer func() { _ = root.Close() }()
 	key, err := root.ReadFile("client")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("could not read disposable client key")
 	}
 	signer, err := ssh.ParsePrivateKey(key)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("could not parse disposable client key")
 	}
 	hostKey, err := knownhosts.New(filepath.Join(dir, "known_hosts"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("could not load known hosts for the fixture")
 	}
 	// #nosec G704 -- The peer host is the literal IPv4 loopback; the container supplies only a validated uint16 port.
 	conn, err := net.DialTimeout("tcp4", addr, 5*time.Second)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("could not connect to loopback fixture")
 	}
 	defer func() { _ = conn.Close() }()
 	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
+		t.Fatal("could not set fixture connection deadline")
 	}
 	c, chans, requests, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{User: "servox-test", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: hostKey})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("fixture SSH handshake failed")
 	}
 	client := ssh.NewClient(c, chans, requests)
 	defer func() { _ = client.Close() }()
 	session, err := client.NewSession()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("could not open fixture SSH session")
 	}
 	defer func() { _ = session.Close() }()
 	out, err := session.Output("servox-testhost-check")
