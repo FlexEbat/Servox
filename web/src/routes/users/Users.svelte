@@ -120,7 +120,7 @@
             <button type="button" class="pick-person" aria-controls="user-detail" aria-current={selected?.id===u.id?'true':undefined} onclick={()=>{selected=u;pending=undefined;temp='';notice=''}}>{u.username}</button>
             <span class="person-meta">
               <span class="role-badge">{tr(u.role)}</span>
-              <span class="person-state" class:blocked={u.disabled}>{tr(u.disabled?'disabled':'accessOpen')}</span>
+              <span class={["person-state", {blocked: u.disabled}]}>{tr(u.disabled?'disabled':'accessOpen')}</span>
             </span>
           </li>
         {/each}

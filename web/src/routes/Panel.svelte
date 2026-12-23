@@ -170,7 +170,7 @@
 {#if path==='/'}
 <AppShell {nav} signedIn={!!me} locale={me?.user.locale} profileTheme={me?.user.theme}/>
 {:else}<AppShell {nav} locale={me?.user.locale} profileTheme={me?.user.theme}>{#snippet content()}
-<div class="account" class:workspace={screen==="profile"||screen==="users"} class:task={screen!=="profile"&&screen!=="users"}><h1>{tr(screen)}</h1>
+<div class={["account", screen==="profile"||screen==="users" ? "workspace" : "task"]}><h1>{tr(screen)}</h1>
 {#if screen==='load'}<p role="status">{tr('load')}</p>
 {:else if screen==='setup'}<Setup submit={setup}/>
 {:else if screen==='login'}<Login submit={login}/>

@@ -480,13 +480,11 @@ header {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  /* Apply the text and fill of each theme together. Cross-fading opposite
+     pairs produces a gray-on-gray frame even when both endpoints pass AA. */
   button,
-  .bar nav a,
   .overview-access a {
-    transition:
-      color 0.12s,
-      background-color 0.12s,
-      box-shadow 0.12s;
+    transition: box-shadow 0.12s;
   }
 }
 @media (forced-colors: active) {
