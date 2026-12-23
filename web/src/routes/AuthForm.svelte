@@ -10,11 +10,13 @@
     fields,
     label,
     initial = {},
+    tone = "primary",
     submit,
   }: {
     fields: Field[];
     label: TextKey;
     initial?: Values;
+    tone?: "primary" | "secondary" | "danger" | "danger-outline";
     submit: (v: Values) => Promise<void>;
   } = $props();
   let values = $state<Values>({}),
@@ -56,4 +58,4 @@
 {:else}<Input {id} value={values[f.key]??initial[f.key]??''} onchange={v=>values[f.key]=v} describedBy={help} invalid={bad} autocomplete={f.auto??'off'}/>{/if}
 {/snippet}</FormField>{/each}
 {#if message&&!fields.some(f=>f.key===invalid)}<p role="alert">{message}</p>{/if}
-<button type="submit" disabled={busy} aria-busy={busy}>{tr(label)}</button></form>
+<button type="submit" class={tone} disabled={busy} aria-busy={busy}>{tr(label)}</button></form>

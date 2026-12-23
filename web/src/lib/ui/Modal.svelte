@@ -4,12 +4,14 @@
     open,
     title,
     closeLabel,
+    busy = false,
     onclose,
     children,
   }: {
     open: boolean;
     title: string;
     closeLabel: string;
+    busy?: boolean;
     onclose: () => void;
     children: Snippet;
   } = $props();
@@ -52,6 +54,6 @@
     }
   }
 </script>
-<dialog bind:this={dlg} aria-labelledby={titleID} oncancel={e=>{e.preventDefault();onclose()}} onkeydown={trap}>
-<div class="dialog-body"><h2 id={titleID}>{title}</h2>{@render children()}<button type="button" class="secondary" onclick={onclose}>{closeLabel}</button></div>
+<dialog bind:this={dlg} aria-labelledby={titleID} aria-busy={busy||undefined} oncancel={e=>{e.preventDefault();if(!busy)onclose()}} onkeydown={trap}>
+<div class="dialog-body"><h2 id={titleID}>{title}</h2>{@render children()}<button type="button" class="secondary" disabled={busy} onclick={onclose}>{closeLabel}</button></div>
 </dialog>

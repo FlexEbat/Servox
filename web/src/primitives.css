@@ -1,27 +1,3 @@
-:root {
-  --chart-0: #77e3b4;
-  --chart-1: #a4bcff;
-  --chart-2: #f8cc84;
-  --chart-3: #f1a3cd;
-  --chart-fill-0: #77e3b435;
-  --chart-fill-1: #a4bcff35;
-  --chart-fill-2: #f8cc8435;
-  --chart-fill-3: #f1a3cd35;
-}
-:root[data-theme="light"] {
-  --chart-0: #14684c;
-  --chart-1: #344f9e;
-  --chart-2: #855510;
-  --chart-3: #8a3766;
-}
-@media (prefers-color-scheme: light) {
-  :root[data-theme="system"] {
-    --chart-0: #14684c;
-    --chart-1: #344f9e;
-    --chart-2: #855510;
-    --chart-3: #8a3766;
-  }
-}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -53,11 +29,12 @@
   font: inherit;
   background: var(--surface);
   color: var(--fg);
-  border: 1px solid var(--muted);
-  border-radius: 0.45rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
   min-height: 2.5rem;
   max-width: 100%;
-  padding: 0.4rem 0.55rem;
+  padding: 0.5rem 0.675rem;
+  min-inline-size: 0;
 }
 :where(input[type="checkbox"], input[type="radio"]) {
   width: 24px;
@@ -127,21 +104,22 @@ textarea {
 .stat small {
   display: block;
   color: var(--muted);
-  font: initial;
+  font: inherit;
+  font-size: 0.875rem;
 }
 .badge {
   padding: 0.1em 0.55em;
   border-radius: 1em;
-  border: 1px solid var(--muted);
+  border: 1px solid var(--control-border);
 }
 .badge.positive {
-  color: var(--accent);
+  color: var(--good);
 }
 .badge.critical {
   color: var(--bad);
 }
 .badge.warning {
-  color: var(--chart-2);
+  color: var(--warn);
 }
 progress {
   accent-color: var(--accent);
@@ -150,13 +128,13 @@ progress {
 dialog {
   background: var(--surface);
   color: var(--fg);
-  border: 1px solid var(--muted);
-  border-radius: 0.7rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--panel-radius);
   max-width: min(36rem, calc(100% - 2rem));
   overflow: auto;
 }
 dialog::backdrop {
-  background: #0009;
+  background: var(--scrim);
 }
 .dialog-body {
   padding: 0.45rem;
@@ -172,7 +150,7 @@ dialog::backdrop {
   display: block;
   padding: 0.4rem 0.65rem;
   background: var(--surface);
-  border: 1px solid var(--muted);
+  border: 1px solid var(--control-border);
   border-radius: 0.4rem;
 }
 .skeleton-line {
@@ -194,12 +172,16 @@ dialog::backdrop {
   border-collapse: collapse;
 }
 .data-grid caption {
+  padding-block: 0.5rem;
   text-align: start;
   font-weight: 700;
 }
 .data-grid td,
 .data-grid th {
-  padding: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
   text-align: start;
   border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
@@ -253,11 +235,9 @@ dialog::backdrop {
   block-size: 15rem;
   min-inline-size: 0;
   background: var(--page);
-  border: 1px solid var(--muted);
+  border: 1px solid var(--control-border);
   padding: 0 0.5rem;
-  font:
-    1rem/24px ui-monospace,
-    monospace;
+  font: 1rem/24px var(--mono);
 }
 .log-line {
   min-height: 24px;
@@ -286,7 +266,7 @@ dialog::backdrop {
   margin-top: 0.7rem;
 }
 .code-editor {
-  border: 1px solid var(--muted);
+  border: 1px solid var(--control-border);
   overflow-x: auto;
 }
 .chart {
@@ -312,4 +292,55 @@ dialog::backdrop {
 .card-body > *,
 .bar > * {
   max-width: 100%;
+}
+
+.field {
+  display: grid;
+  align-content: start;
+  align-items: start;
+  gap: 0.375rem;
+}
+.field > label {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  font-weight: 600;
+}
+.field > small {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.field > small[role="alert"] {
+  color: var(--bad);
+}
+.stat dd {
+  font-variant-numeric: tabular-nums;
+}
+.data-grid thead {
+  background: var(--raised);
+}
+.data-grid th[aria-sort="ascending"] button,
+.data-grid th[aria-sort="descending"] button {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.tab-list [aria-selected="true"],
+.chart-legend [aria-pressed="true"] {
+  border-color: var(--control-border);
+  border-block-end-color: var(--accent);
+}
+@media (max-width: 639px) {
+  .data-grid thead {
+    background: transparent;
+  }
+  .data-grid tbody tr {
+    background: var(--surface);
+    padding: 0.5rem;
+  }
+  .data-grid td {
+    align-items: baseline;
+    flex-wrap: wrap;
+  }
+  .mobile-label {
+    color: var(--muted);
+  }
 }

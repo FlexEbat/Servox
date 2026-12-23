@@ -94,10 +94,14 @@
 <svelte:head><title>{t('title',{section:t('overview')})}</title></svelte:head>
 <a class="skip" href="#content">{t('skip')}</a>
 <header><div class="bar">
-  <strong class="brand"><span class="mark" aria-hidden="true">S</span>{t('brand')}</strong>
-  <nav aria-label={t('navigation')}>{#each nav??[{href:'/',label:t('overview'),current:true}] as item (item.href)}<a href={item.href} aria-current={item.current?'page':undefined}>{item.label}</a>{/each}</nav>
+  <strong class="brand"><span class="mark" aria-hidden="true"></span>{t('brand')}</strong>
+  <nav aria-label={t('navigation')}>
+    {#each nav??[{href:'/',label:t('overview'),current:true}] as item (item.href)}
+      <a href={item.href} aria-current={item.current?'page':undefined}>{item.label}</a>
+    {/each}
+  </nav>
   {#if search}<form class="shell-search" role="search" onsubmit={e=>{e.preventDefault();search?.onquery(q)}}><label>{search.label}<input type="search" bind:value={q}/></label><button type="submit">{search.submit}</button></form>{/if}
-  {#if userMenu}<div class="shell-menu"><button type="button" aria-expanded={menuOpen} onclick={()=>menuOpen=!menuOpen}>{userMenu.label}</button>{#if menuOpen}<ul>{#each userMenu.items as item (item.label)}<li><button type="button" class="secondary" onclick={()=>{menuOpen=false;item.action()}}>{item.label}</button></li>{/each}</ul>{/if}</div>{/if}
+  {#if userMenu}<div class="shell-menu"><button type="button" class="secondary" aria-expanded={menuOpen} onclick={()=>menuOpen=!menuOpen}>{userMenu.label}</button>{#if menuOpen}<ul>{#each userMenu.items as item (item.label)}<li><button type="button" class="secondary" onclick={()=>{menuOpen=false;item.action()}}>{item.label}</button></li>{/each}</ul>{/if}</div>{/if}
   <div class="theme"><FormField label={t('theme')}>
     {#snippet children(id,help,invalid)}
       <Select {id} value={theme} choices={themes} onchange={changeTheme} describedBy={help} {invalid} />
@@ -106,12 +110,14 @@
 </div></header>
 <main id="content" tabindex="-1">
   {#if content}{@render content()}{:else}
-  <h1>{t('headline')}</h1>
-  <p>{t('description')}</p>
-  <Card title={t('service')}>
-    <StatusDot state={status} label={t(status)} />
-    <Button label={t(status==='offline'?'retry':'check')} loading={status==='checking'} onclick={()=>void check()} />
-  </Card>
-  {#if !signedIn}<p><a href="/login">{t('signin')}</a></p>{/if}
+    <div class="overview">
+      <h1>{t('headline')}</h1>
+      <p class="page-lede">{t('description')}</p>
+      <div class="health-strip"><Card title={t('service')}>
+        <StatusDot state={status} label={t(status)} />
+        <Button label={t(status==='offline'?'retry':'check')} loading={status==='checking'} variant="secondary" onclick={()=>void check()} />
+      </Card></div>
+      {#if !signedIn}<p class="overview-access"><a href="/login">{t('signin')}<span class="direction" aria-hidden="true">→</span></a></p>{/if}
+    </div>
   {/if}
 </main>

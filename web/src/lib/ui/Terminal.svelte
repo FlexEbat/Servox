@@ -76,6 +76,7 @@
       foreground: s.getPropertyValue("--fg").trim(),
       cursor: s.getPropertyValue("--accent").trim(),
     };
+    term.refresh(0, term.rows - 1);
   }
   function trustedDocument(doc: Document, nonce: string) {
     return new Proxy(doc, {
@@ -130,13 +131,24 @@
       const observer = new ResizeObserver(resize);
       observer.observe(host);
       resize();
-      const colors = new MutationObserver(theme);
+      // xterm pauses its DOM row renderer offscreen. Recolor the background and
+      // existing ANSI cells together, never a new background under stale text.
+      let visible = false;
+      const paintTheme = () => {
+        if (visible) theme();
+      };
+      const viewport = new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        paintTheme();
+      });
+      viewport.observe(host);
+      const colors = new MutationObserver(paintTheme);
       colors.observe(document.documentElement, {
         attributes: true,
         attributeFilter: ["data-theme"],
       });
       const media = matchMedia("(prefers-color-scheme: dark)");
-      media.addEventListener("change", theme);
+      media.addEventListener("change", paintTheme);
       x.attachCustomKeyEventHandler((e) => {
         if (e.type === "keydown" && e.key === "Escape") {
           e.preventDefault();
@@ -152,7 +164,8 @@
         sub.dispose();
         observer.disconnect();
         colors.disconnect();
-        media.removeEventListener("change", theme);
+        viewport.disconnect();
+        media.removeEventListener("change", paintTheme);
         const element = x.element;
         x.dispose();
         element?.remove();

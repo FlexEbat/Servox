@@ -170,7 +170,7 @@
 {#if path==='/'}
 <AppShell {nav} signedIn={!!me} locale={me?.user.locale} profileTheme={me?.user.theme}/>
 {:else}<AppShell {nav} locale={me?.user.locale} profileTheme={me?.user.theme}>{#snippet content()}
-<div class="account"><h1>{tr(screen)}</h1>
+<div class="account" class:workspace={screen==="profile"||screen==="users"} class:task={screen!=="profile"&&screen!=="users"}><h1>{tr(screen)}</h1>
 {#if screen==='load'}<p role="status">{tr('load')}</p>
 {:else if screen==='setup'}<Setup submit={setup}/>
 {:else if screen==='login'}<Login submit={login}/>
@@ -183,5 +183,5 @@
 {:else if screen==='profile'&&me}<Profile {me} reload={current} enroll={()=>{enrollment=undefined;screen='enroll'}} {logout}/>
 {:else if screen==='users'&&me}<Users/>
 {:else}<p role="alert">{problem}</p><button onclick={()=>void initialize()}>{tr('refresh')}</button>{/if}
-{#if me&&screen!=='profile'&&screen!=='recoveryTitle'}<AuthForm fields={[]} label="signout" submit={logout}/>{/if}
+{#if me&&screen!=='profile'&&screen!=='recoveryTitle'}<div class="session-exit"><AuthForm fields={[]} label="signout" tone="secondary" submit={logout}/></div>{/if}
 </div>{/snippet}</AppShell>{/if}
