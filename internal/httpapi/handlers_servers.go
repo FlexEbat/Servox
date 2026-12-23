@@ -1,0 +1,94 @@
+package httpapi
+
+import (
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"servox/internal/auth"
+	"servox/internal/store"
+	"servox/internal/validate"
+)
+
+const serverFields = "name host port group_id country description tags"
+
+var inventoryRoutes = []route{
+	{"GET", "groups", "groups.list", "", ""}, {"POST", "groups", "groups.create", "name position", "group.create"}, {"PATCH", "groups/{id}", "groups.patch", "name position", "group.update"}, {"DELETE", "groups/{id}", "groups.delete", "", "group.delete"},
+	{"GET", "tags", "tags.list", "", ""},
+	{"GET", "servers", "servers.list", "", ""}, {"POST", "servers", "servers.create", serverFields, "server.create"}, {"GET", "servers/{id}", "servers.get", "", ""}, {"PATCH", "servers/{id}", "servers.patch", serverFields, "server.update"}, {"DELETE", "servers/{id}", "servers.forget", "mode confirm_name", "server.forget"},
+	{"PUT", "servers/{id}/maintenance", "servers.maintenance", "until", "server.maintenance"},
+}
+
+func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {
+	in := auth.Input{ID: id, Page: store.Page{Limit: 20}}
+	q, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil {
+		return in, badField("")
+	}
+	for key, vals := range q {
+		switch key {
+		case "group_id", "country", "tag", "status", "q", "page", "limit":
+		default:
+			return in, badField("")
+		}
+		if rt.op != "servers.list" || len(vals) != 1 {
+			return in, badField(key)
+		}
+	}
+	if rt.op == "servers.list" {
+		f := store.InventoryFilter{Country: q.Get("country"), Tag: q.Get("tag"), Status: q.Get("status")}
+		if raw := q.Get("group_id"); raw != "" {
+			gid, ok := validate.ParseID(raw)
+			if !ok {
+				return in, &auth.Fault{Status: 400, Code: "group_id_invalid", Field: "group_id"}
+			}
+			f.GroupID = gid
+		}
+		if !validate.Country(f.Country) {
+			return in, &auth.Fault{Status: 400, Code: "country_invalid", Field: "country"}
+		}
+		if f.Tag != "" {
+			if _, c := validate.Tag(f.Tag); c != "" {
+				return in, &auth.Fault{Status: 400, Code: string(c), Field: "tag"}
+			}
+		}
+		if f.Status != "" && f.Status != "offline" && f.Status != "unknown" {
+			return in, badField("status")
+		}
+		term, c := validate.Text(q.Get("q"), validate.TextRule{Field: "q", Name: true, Max: 253})
+		if c != "" || term != validate.SafeDisplay(term) || strings.ContainsAny(term, "\n\t") {
+			return in, badField("q")
+		}
+		f.Query = term
+		p := 1
+		for _, v := range []struct {
+			k   string
+			dst *int
+			max int
+		}{{"limit", &in.Page.Limit, 200}, {"page", &p, 10_000_000}} {
+			if s := q.Get(v.k); s != "" {
+				n, e := strconv.Atoi(s)
+				if e != nil || n < 1 || n > v.max {
+					return in, &auth.Fault{Status: 400, Code: v.k + "_out_of_range", Field: v.k}
+				}
+				*v.dst = n
+			}
+		}
+		in.Page.Offset = (p - 1) * in.Page.Limit
+		in.InventoryFilter = f
+	}
+	in.Identity, e = objectInput(r.Body, rt.fields)
+	// A JSON decoder can replace malformed UTF-8 within an otherwise valid
+	// string. Reject those original bytes before they can become a different name.
+	for field, raw := range in.Identity {
+		if !utf8.Valid(raw) {
+			return in, badField(field)
+		}
+	}
+	if e == nil && strings.HasSuffix(rt.op, ".patch") && len(in.Identity) == 0 {
+		return in, badField("")
+	}
+	return in, e
+}

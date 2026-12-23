@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import AppShell from "../lib/ui/AppShell.svelte";
+  import Catalog from "./inventory/Catalog.svelte";
+  import InventoryDetail from "./inventory/Detail.svelte";
+  import { routeID } from "./inventory/model";
   import Audit from "./audit/Audit.svelte";
   import Tokens from "./tokens/Tokens.svelte";
   import Settings from "./settings/Settings.svelte";
@@ -63,6 +66,8 @@
         screen = "authProblem";
         problem = errorText("ru", "forbidden");
       }
+    } else if (path === "/servers" || routeID(path)) {
+      screen = path === "/servers" ? "inventory" : "inventoryCard";
     } else if (path === "/tokens") {
       screen = "tokens";
     } else if (path === "/profile") {
@@ -175,6 +180,15 @@
             label: tr("profile"),
             current: path === "/profile",
           },
+          ...(!me.user.must_change_password && !me.needs_enrollment
+            ? [
+                {
+                  href: "/servers",
+                  label: tr("inventory"),
+                  current: path === "/servers" || !!routeID(path),
+                },
+              ]
+            : []),
           ...(me.user.role === "admin" &&
           !me.user.must_change_password &&
           !me.needs_enrollment
@@ -191,7 +205,7 @@
 {#if path==='/'}
 <AppShell {nav} signedIn={!!me} locale={me?.user.locale} profileTheme={me?.user.theme}/>
 {:else}<AppShell {nav} section={tr(screen)} locale={me?.user.locale} profileTheme={me?.user.theme}>{#snippet content()}
-<div class={["account", ["profile","users","audit","tokens","settings"].includes(screen) ? "workspace" : "task"]}><h1>{tr(screen)}</h1>
+<div class={["account", ["profile","users","audit","tokens","settings","inventory","inventoryCard"].includes(screen) ? "workspace" : "task"]}><h1>{tr(screen)}</h1>
 {#if screen==='load'}<p role="status">{tr('load')}</p>
 {:else if screen==='setup'}<Setup submit={setup}/>
 {:else if screen==='login'}<Login submit={login} {oidcEnabled} {localLoginEnabled} {next}/>
@@ -203,6 +217,8 @@
 {:else if screen==='recoveryTitle'}<RecoverySheet {codes} dismiss={()=>{codes=[];location.assign(next)}}/>
 {:else if screen==='profile'&&me}<Profile {me} reload={current} enroll={()=>{enrollment=undefined;screen='enroll'}} {logout}/>
 {:else if screen==='users'&&me}<Users {me}/>
+{:else if screen==='inventory'&&me}<Catalog {me}/>
+{:else if screen==='inventoryCard'&&me}<InventoryDetail {me} id={routeID(path)}/>
 {:else if screen==='audit'&&me}<Audit {me}/>
 {:else if screen==='tokens'&&me}<Tokens {me}/>
 {:else if screen==='settings'&&me}<Settings {me}/>

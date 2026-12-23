@@ -48,18 +48,86 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	const (
+		public = iota
+		viewer
+		operator
+		admin
+	)
 	cases := []struct {
-		method, path  string
-		public, admin bool
-		allowed       int
-	}{{"GET", "setup/status", true, false, 200}, {"POST", "setup", true, false, 404}, {"POST", "auth/login", true, false, 401}, {"POST", "auth/totp", true, false, 401}, {"POST", "auth/logout", false, false, 204}, {"GET", "auth/me", false, false, 200}, {"POST", "auth/step-up", false, false, 401}, {"PATCH", "me", false, false, 200}, {"PUT", "me/password", false, false, 401}, {"POST", "me/totp/setup", false, false, 409}, {"POST", "me/totp/enable", false, false, 409}, {"POST", "me/totp/disable", false, false, 403}, {"POST", "me/recovery-codes", false, false, 403}, {"GET", "me/sessions", false, false, 200}, {"DELETE", "me/sessions/nonexistent", false, false, 404}, {"GET", "users", false, true, 200}, {"POST", "users", false, true, 403}, {"GET", "users/999", false, true, 404}, {"PATCH", "users/999", false, true, 404}, {"DELETE", "users/999", false, true, 404}, {"POST", "users/999/unlock", false, true, 404}, {"POST", "users/999/reset-password", false, true, 404}, {"POST", "users/999/totp-reset", false, true, 404},
-		{"GET", "auth/oidc/start", true, false, 404}, {"GET", "auth/oidc/callback", true, false, 401},
-		{"GET", "audit", false, true, 200}, {"GET", "audit/verify", false, true, 200}, {"GET", "tokens", false, false, 200}, {"POST", "tokens", false, false, 400}, {"DELETE", "tokens/999", false, false, 404},
-		{"GET", "settings", false, true, 200}, {"PATCH", "settings", false, true, 403}, {"GET", "settings/oidc", false, true, 200}, {"PUT", "settings/oidc", false, true, 403}, {"POST", "settings/oidc/test", false, true, 403}}
-	if len(cases) != len(authRoutes) {
-		t.Fatal("unreviewed route omitted from matrix")
+		method, path     string
+		minimum, allowed int
+	}{
+		{"GET", "setup/status", public, 200},
+		{"POST", "setup", public, 404},
+		{"POST", "auth/login", public, 401},
+		{"POST", "auth/totp", public, 401},
+		{"POST", "auth/logout", viewer, 204},
+		{"GET", "auth/me", viewer, 200},
+		{"POST", "auth/step-up", viewer, 401},
+		{"PATCH", "me", viewer, 200},
+		{"PUT", "me/password", viewer, 401},
+		{"POST", "me/totp/setup", viewer, 409},
+		{"POST", "me/totp/enable", viewer, 409},
+		{"POST", "me/totp/disable", viewer, 403},
+		{"POST", "me/recovery-codes", viewer, 403},
+		{"GET", "me/sessions", viewer, 200},
+		{"DELETE", "me/sessions/nonexistent", viewer, 404},
+		{"GET", "users", admin, 200},
+		{"POST", "users", admin, 403},
+		{"GET", "users/999", admin, 404},
+		{"PATCH", "users/999", admin, 404},
+		{"DELETE", "users/999", admin, 404},
+		{"POST", "users/999/unlock", admin, 404},
+		{"POST", "users/999/reset-password", admin, 404},
+		{"POST", "users/999/totp-reset", admin, 404},
+		{"GET", "auth/oidc/start", public, 404},
+		{"GET", "auth/oidc/callback", public, 401},
+		{"GET", "audit", admin, 200},
+		{"GET", "audit/verify", admin, 200},
+		{"GET", "tokens", viewer, 200},
+		{"POST", "tokens", viewer, 400},
+		{"DELETE", "tokens/999", viewer, 404},
+		{"GET", "settings", admin, 200},
+		{"PATCH", "settings", admin, 403},
+		{"GET", "settings/oidc", admin, 200},
+		{"PUT", "settings/oidc", admin, 403},
+		{"POST", "settings/oidc/test", admin, 403},
+		{"GET", "groups", viewer, 200},
+		{"POST", "groups", admin, 400},
+		{"PATCH", "groups/999", admin, 400},
+		{"DELETE", "groups/999", admin, 404},
+		{"GET", "tags", viewer, 200},
+		{"GET", "servers", viewer, 200},
+		{"POST", "servers", admin, 400},
+		{"GET", "servers/999", viewer, 404},
+		{"PATCH", "servers/999", admin, 400},
+		{"DELETE", "servers/999", admin, 403},
+		{"PUT", "servers/999/maintenance", operator, 400},
 	}
-	for _, role := range []string{"anonymous", "viewer", "operator", "admin"} {
+	t.Run("BUG-40: every registered route has one explicit permission case", func(t *testing.T) {
+		seen := make(map[string]bool, len(cases))
+		for _, c := range cases {
+			matched, _, ok := matchRoute("/api/v1/"+c.path, c.method)
+			if !ok || matched.method != c.method {
+				t.Fatalf("no matching route for %s %s", c.method, c.path)
+			}
+			key := matched.method + " " + matched.path
+			if seen[key] {
+				t.Fatalf("duplicate permission case for %s", key)
+			}
+			seen[key] = true
+		}
+		if len(cases) != len(authRoutes) {
+			t.Fatal("unreviewed route omitted from matrix")
+		}
+		for _, r := range authRoutes {
+			if !seen[r.method+" "+r.path] {
+				t.Fatalf("unreviewed route %s %s", r.method, r.path)
+			}
+		}
+	})
+	for level, role := range []string{"anonymous", "viewer", "operator", "admin"} {
 		for i, c := range cases {
 			t.Run(role+"/"+c.method+"/"+c.path, func(t *testing.T) {
 				raw := fmt.Sprintf("synthetic-%s-%d", role, i)
@@ -83,17 +151,17 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 				handler.ServeHTTP(w, r)
 				status := c.allowed
 				code := ""
-				if !c.public {
-					if role == "anonymous" {
+				if c.minimum != public {
+					if level == public {
 						status, code = 401, "unauthenticated"
-					} else if c.admin && role != "admin" {
+					} else if level < c.minimum {
 						status, code = 403, "forbidden"
 					} else if status == 403 {
 						code = "step_up_required"
 					}
 				}
 				if w.Code != status {
-					t.Fatalf("status %d expected %d; %s", w.Code, status, w.Body.String())
+					t.Fatalf("status %d expected %d", w.Code, status)
 				}
 				if code != "" {
 					var result errorEnvelope

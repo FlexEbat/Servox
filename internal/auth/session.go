@@ -28,9 +28,25 @@ func validation(code validate.Code, field string) error {
 }
 func MapError(e error) *Fault {
 	var f *Fault
+	var inv *store.InventoryValidation
 	switch {
 	case errors.As(e, &f):
 		return f
+	case errors.As(e, &inv):
+		field, _, _ := strings.Cut(string(inv.Code), "_")
+		return &Fault{Status: 400, Code: string(inv.Code), Field: field}
+	case errors.Is(e, store.ErrInventoryNotFound):
+		return deny(404, "not_found")
+	case errors.Is(e, store.ErrInventoryNameTaken):
+		return &Fault{Status: 409, Code: "name_taken", Field: "name"}
+	case errors.Is(e, store.ErrInventoryGroup):
+		return &Fault{Status: 400, Code: "group_id_invalid", Field: "group_id"}
+	case errors.Is(e, store.ErrInventoryConflict):
+		return deny(409, "conflict_state")
+	case errors.Is(e, store.ErrInventoryBusy):
+		return deny(409, "server_busy")
+	case errors.Is(e, store.ErrInventoryConfirmation):
+		return &Fault{Status: 400, Code: "confirmation_required", Field: "confirm_name"}
 	case errors.Is(e, store.ErrUsernameTaken):
 		return deny(409, "username_taken")
 	case errors.Is(e, store.ErrLastAdmin):
@@ -57,7 +73,7 @@ func New(db *store.Store, key secrets.Secret) *Service {
 
 type Client struct{ IP, Agent string }
 type Result struct {
-	targetUserID                     int64 // Trusted SQLite result for the successful audit entry only.
+	targetUserID, inventoryTarget    int64 // Trusted SQLite result for the successful audit entry only.
 	Data                             any
 	Session, Pre, TemporaryPassword  string `json:"-"`
 	Clear, ClearPre, PreserveSession bool

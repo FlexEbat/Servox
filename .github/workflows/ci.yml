@@ -30,6 +30,8 @@ jobs:
         run: sh scripts/check-commit-range.sh "$BASE_SHA" "$HEAD_SHA"
       - name: Verify local hook and range regressions
         run: make hook-smoke
+      - name: Check offline inventory and maintenance
+        run: make inventory-check
       - name: Verify the current slice without certifying future requirements
         run: make gate-stage THROUGH="$SERVOX_CI_THROUGH"
   e2e:

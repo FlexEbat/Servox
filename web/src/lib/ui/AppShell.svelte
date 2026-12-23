@@ -35,6 +35,18 @@
   import StatusDot from "./StatusDot.svelte";
   import FormField from "./FormField.svelte";
   import Select from "./Select.svelte";
+  let many = $derived((nav?.length ?? 0) >= 3);
+  let shell = $state<HTMLDetailsElement>();
+  function closeSections(e: KeyboardEvent) {
+    if (
+      e.key === "Escape" &&
+      shell?.open &&
+      shell.contains(document.activeElement)
+    ) {
+      shell.open = false;
+      shell.querySelector("summary")?.focus();
+    }
+  }
   let themes = $derived(
     (["dark", "light", "system"] as const).map((value) => ({
       value,
@@ -93,15 +105,17 @@
     };
   });
 </script>
+<svelte:window onkeydown={closeSections}/>
 <svelte:head><title>{t('title',{section:section??t('overview')})}</title></svelte:head>
 <a class="skip" href="#content">{t('skip')}</a>
 <header><div class="bar">
   <strong class="brand"><span class="mark" aria-hidden="true"></span>{t('brand')}</strong>
-  <nav aria-label={t('navigation')}>
+  <nav aria-label={t('navigation')} class={many?'desktop-sections':''}>
     {#each nav??[{href:'/',label:t('overview'),current:true}] as item (item.href)}
       <a href={item.href} aria-current={item.current?'page':undefined}>{item.label}</a>
     {/each}
   </nav>
+  {#if many&&nav}<details class="mobile-sections" bind:this={shell}><summary>{t('invNavSections')}</summary><nav aria-label={t('navigation')}>{#each nav as item (item.href)}<a href={item.href} aria-current={item.current?'page':undefined}>{item.label}</a>{/each}</nav></details>{/if}
   {#if search}<form class="shell-search" role="search" onsubmit={e=>{e.preventDefault();search?.onquery(q)}}><label>{search.label}<input type="search" bind:value={q}/></label><button type="submit">{search.submit}</button></form>{/if}
   {#if userMenu}<div class="shell-menu"><button type="button" class="secondary" aria-expanded={menuOpen} onclick={()=>menuOpen=!menuOpen}>{userMenu.label}</button>{#if menuOpen}<ul>{#each userMenu.items as item (item.label)}<li><button type="button" class="secondary" onclick={()=>{menuOpen=false;item.action()}}>{item.label}</button></li>{/each}</ul>{/if}</div>{/if}
   <div class="theme"><FormField label={t('theme')}>

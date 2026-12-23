@@ -50,24 +50,24 @@ func scanGroup(row interface{ Scan(...any) error }) (ServerGroup, bool, error) {
 	}
 	return g, e == nil, e
 }
-func groupName(ctx context.Context, tx *sql.Tx, name string, except int64) (string, error) {
-	n, code := validate.Text(name, validate.TextRule{Field: "name", Required: true, Name: true, Max: 64})
+func groupName(ctx context.Context, tx *sql.Tx, name string, position int, except int64) (string, error) {
+	g, code := validate.Group(validate.GroupInput{Name: name, Position: position})
 	if code != "" {
-		return "", errors.New(string(code))
+		return "", &InventoryValidation{code}
 	}
 	var taken bool
-	if e := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM server_group WHERE servox_fold(name)=? AND id<>?)", folded(n), except).Scan(&taken); e != nil {
+	if e := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM server_group WHERE servox_fold(name)=? AND id<>?)", folded(g.Name), except).Scan(&taken); e != nil {
 		return "", e
 	}
 	if taken {
-		return "", errors.New("name_taken")
+		return "", ErrInventoryNameTaken
 	}
-	return n, nil
+	return g.Name, nil
 }
 func (s *Store) CreateServerGroup(ctx context.Context, in NewServerGroup) (ServerGroup, error) {
 	var g ServerGroup
 	e := s.Tx(ctx, func(t *Tx) error {
-		n, e := groupName(ctx, t.db, in.Name, 0)
+		n, e := groupName(ctx, t.db, in.Name, in.Position, 0)
 		if e != nil {
 			return e
 		}
@@ -89,13 +89,14 @@ func (s *Store) UpdateServerGroup(ctx context.Context, id int64, patch ServerGro
 			return err
 		}
 		if patch.Name != nil {
-			g.Name, err = groupName(ctx, t.db, *patch.Name, id)
-			if err != nil {
-				return err
-			}
+			g.Name = *patch.Name
 		}
 		if patch.Position != nil {
 			g.Position = *patch.Position
+		}
+		g.Name, err = groupName(ctx, t.db, g.Name, g.Position, id)
+		if err != nil {
+			return err
 		}
 		g, ok, err = scanGroup(t.db.QueryRowContext(ctx, "UPDATE server_group SET name=?,position=? WHERE id=? RETURNING id,name,position", g.Name, g.Position, id))
 		return err

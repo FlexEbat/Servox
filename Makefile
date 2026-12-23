@@ -69,6 +69,15 @@ criteria-stage:
 	@test -n "$(THROUGH)" || { echo 'Specify the inclusive slice, e.g. THROUGH=0B.' >&2; exit 1; }
 	$(GO) run ./scripts/check-criteria -spec "$(SPEC)" -through "$(THROUGH)"
 
+# Catalog verification does not advance the complete-stage boundary.
+.PHONY: inventory-check
+inventory-check: web-build
+	@set -eu; tests=$$($(GO) test -list '^TestS4_(1|11)[A-Z]' ./internal/httpapi); \
+	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow; do \
+	  printf '%s\n' "$$tests" | grep -Fxq "$$test" || { echo "Missing inventory check: $$test" >&2; exit 1; }; \
+	done
+	$(GO) test -race -count=1 -run '^(TestS4_(1|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog)' ./internal/validate ./internal/store ./internal/auth ./internal/httpapi
+
 gate-stage: fmt lint types docs criteria-stage cov
 
 commit:
