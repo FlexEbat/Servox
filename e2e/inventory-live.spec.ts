@@ -6,7 +6,7 @@ import { accessibility } from "./components";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-test("S4.1: a real private catalog retains an offline card and never navigates to its address", async ({
+test("S4.1 BUG-38: a real private catalog retains an offline card and never navigates to its address", async ({
   page,
 }) => {
   const srv = await startServer({}, true);
@@ -66,6 +66,13 @@ test("S4.1: a real private catalog retains an offline card and never navigates t
     expect(created.status()).toBe(201);
     const { id, host: storedHost } = await created.json();
     expect(storedHost).toBe("bücher.example.invalid");
+    const notes = "  Первая строка\n\tВторая строка  ",
+      renamed = "Новый архив";
+    const seeded = await browser.patch(api + "servers/" + id, {
+      headers,
+      data: { description: notes },
+    });
+    expect(seeded.status()).toBe(200);
     await page.goto(srv.origin + "/servers");
     const detail = page.getByRole("link", { name, exact: true });
     await expect(detail).toHaveAttribute("href", "/servers/" + id);
@@ -84,6 +91,26 @@ test("S4.1: a real private catalog retains an offline card and never navigates t
         ),
     ).toBe(false);
     await accessibility(page);
+    await page
+      .getByRole("button", { name: "Изменить карточку", exact: true })
+      .click();
+    const editor = page.getByRole("dialog", { name: "Изменить карточку" });
+    await expect(editor.getByLabel("Описание", { exact: true })).toHaveValue(
+      notes,
+    );
+    await editor.getByLabel("Название карточки", { exact: true }).fill(renamed);
+    const update = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/" + id && r.request().method() === "PATCH",
+    );
+    await editor
+      .getByRole("button", { name: "Сохранить изменения", exact: true })
+      .click();
+    const updated = await update;
+    expect(updated.status()).toBe(200);
+    expect(updated.request().postDataJSON()).toEqual({ name: renamed });
+    expect((await updated.json()).description).toBe(notes);
+    await expect(editor).toBeHidden();
     const until = new Date(Date.now() + 24 * 3600 * 1000);
     const local = new Date(until.getTime() - until.getTimezoneOffset() * 60000)
       .toISOString()
@@ -109,7 +136,7 @@ test("S4.1: a real private catalog retains an offline card and never navigates t
       (
         await browser.delete(api + "servers/" + id, {
           headers,
-          data: { mode: "forget", confirm_name: name },
+          data: { mode: "forget", confirm_name: renamed },
         })
       ).status(),
     ).toBe(204);
@@ -117,7 +144,9 @@ test("S4.1: a real private catalog retains an offline card and never navigates t
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(
       "Каталог серверов",
     );
-    await expect(page.getByRole("link", { name, exact: true })).toHaveCount(0);
+    await expect(
+      page.getByRole("link", { name: renamed, exact: true }),
+    ).toHaveCount(0);
     expect((await browser.get(api + "servers/" + id)).status()).toBe(404);
     expect(foreign).toBe(0);
   } finally {

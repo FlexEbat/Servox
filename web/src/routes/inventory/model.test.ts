@@ -253,3 +253,45 @@ describe("offline catalog values", () => {
     expect(issue(null).field).toBe("");
   });
 });
+
+it("BUG-38: normalizes catalog names before counting but preserves valid free text", () => {
+  const base = {
+    ...draftFrom(),
+    name: "  " + "e\u0301".repeat(64) + "  ",
+    host: "node.invalid",
+    description: "  e\u0301\r\n\tline\r  ",
+  };
+  const result = validateDraft(base);
+  expect(result).toHaveProperty("value");
+  if (!("value" in result)) throw Error();
+  expect(result.value.name).toBe("é".repeat(64));
+  for (const name of ["a\nb", "a\tb"]) {
+    expect(validateDraft({ ...base, name })).toMatchObject({ field: "name" });
+  }
+  expect(validateDraft({ ...base, name: "\t x \n" })).toHaveProperty(
+    "value.name",
+    "x",
+  );
+  expect(result.value.description).toBe("  e\u0301\n\tline\n  ");
+  for (const character of [
+    "\u0000",
+    "\u0007",
+    "\u001b",
+    "\u007f",
+    "\u009b",
+    "\u202e",
+  ]) {
+    expect(
+      validateDraft({ ...base, description: "a" + character + "b" }),
+    ).toMatchObject({ field: "description" });
+    expect(
+      validateDraft({ ...base, name: "a" + character + "b" }),
+    ).toMatchObject({ field: "name" });
+  }
+  expect(
+    validateDraft({ ...base, description: "\r\n".repeat(500) }),
+  ).toHaveProperty("value");
+  expect(
+    validateDraft({ ...base, description: "e\u0301".repeat(251) }),
+  ).toMatchObject({ field: "description" });
+});

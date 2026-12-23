@@ -67,6 +67,7 @@
     }
     problem = { field: "", text: "" };
     busy = true;
+    let rejection: Feedback | undefined;
     try {
       const result = await api<Server>(
         item ? "/servers/" + item.id : "/servers",
@@ -75,22 +76,23 @@
       if (!result || !routeID("/servers/" + result.id)) throw Error();
       onsave(result);
     } catch (e) {
-      await stateIssue(issue(e));
+      rejection = issue(e);
     } finally {
       busy = false;
     }
+    if (rejection) await stateIssue(rejection);
   }
 </script>
 <Modal {open} title={tr(item?'invEdit':'invNew')} {busy} closeLabel={tr('cancel')} onclose={oncancel}>
 <p>{tr('invAddHint')}</p>
 <form class="identity-fields" bind:this={form} onsubmit={e=>{e.preventDefault();void save()}}>
-<FormField label={tr('invName')} error={err('name')}>{#snippet children(id,hint,bad)}<Input {id} value={v.name} onchange={x=>v.name=x} invalid={bad} describedBy={hint} autocomplete="off"/>{/snippet}</FormField>
-<FormField label={tr('invHost')} hint={tr('invAddressHint')} error={err('host')}>{#snippet children(id,hint,bad)}<Input {id} value={v.host} onchange={x=>v.host=x} invalid={bad} describedBy={hint} autocomplete="off"/>{/snippet}</FormField>
-<FormField label={tr('invPort')} error={err('port')}>{#snippet children(id,hint,bad)}<input {id} type="text" inputmode="numeric" value={v.port} oninput={e=>v.port=e.currentTarget.value} aria-invalid={bad||undefined} aria-describedby={hint}/>{/snippet}</FormField>
-<FormField label={tr('invGroup')} error={err('group_id')}>{#snippet children(id,hint,bad)}<Select {id} value={v.group_id} choices={options} onchange={x=>v.group_id=x} invalid={bad} describedBy={hint}/>{/snippet}</FormField>
-<FormField label={tr('invCountry')} error={err('country')}>{#snippet children(id,hint,bad)}<Select {id} value={v.country} choices={countries} onchange={x=>v.country=x} invalid={bad} describedBy={hint}/>{/snippet}</FormField>
-<FormField label={tr('invTags')} hint={tr('invTagsHint')} error={err('tags')}>{#snippet children(id,hint,bad)}<Input {id} value={v.tags} onchange={x=>v.tags=x} invalid={bad} describedBy={hint} autocomplete="off"/>{/snippet}</FormField>
-<div class="identity-wide"><FormField label={tr('invDescription')} error={err('description')}>{#snippet children(id,hint,bad)}<textarea {id} rows="2" value={v.description} oninput={e=>v.description=e.currentTarget.value} aria-invalid={bad||undefined} aria-describedby={hint}></textarea>{/snippet}</FormField></div>
+<FormField label={tr('invName')} error={err('name')}>{#snippet children(id,hint,bad)}<Input {id} disabled={busy} value={v.name} onchange={x=>v.name=x} invalid={bad} describedBy={hint} autocomplete="off"/>{/snippet}</FormField>
+<FormField label={tr('invHost')} hint={tr('invAddressHint')} error={err('host')}>{#snippet children(id,hint,bad)}<Input {id} disabled={busy} value={v.host} onchange={x=>v.host=x} invalid={bad} describedBy={hint} autocomplete="off"/>{/snippet}</FormField>
+<FormField label={tr('invPort')} error={err('port')}>{#snippet children(id,hint,bad)}<input {id} disabled={busy} type="text" inputmode="numeric" value={v.port} oninput={e=>v.port=e.currentTarget.value} aria-invalid={bad||undefined} aria-describedby={hint}/>{/snippet}</FormField>
+<FormField label={tr('invGroup')} error={err('group_id')}>{#snippet children(id,hint,bad)}<Select {id} disabled={busy} value={v.group_id} choices={options} onchange={x=>v.group_id=x} invalid={bad} describedBy={hint}/>{/snippet}</FormField>
+<FormField label={tr('invCountry')} error={err('country')}>{#snippet children(id,hint,bad)}<Select {id} disabled={busy} value={v.country} choices={countries} onchange={x=>v.country=x} invalid={bad} describedBy={hint}/>{/snippet}</FormField>
+<FormField label={tr('invTags')} hint={tr('invTagsHint')} error={err('tags')}>{#snippet children(id,hint,bad)}<Input {id} disabled={busy} value={v.tags} onchange={x=>v.tags=x} invalid={bad} describedBy={hint} autocomplete="off"/>{/snippet}</FormField>
+<div class="identity-wide"><FormField label={tr('invDescription')} error={err('description')}>{#snippet children(id,hint,bad)}<textarea {id} disabled={busy} rows="2" value={v.description} oninput={e=>v.description=e.currentTarget.value} aria-invalid={bad||undefined} aria-describedby={hint}></textarea>{/snippet}</FormField></div>
 {#if problem.text&&!['name','host','port','group_id','country','tags','description'].includes(problem.field)}<p role="alert" class="identity-wide">{problem.text}</p>{/if}
 <div class="identity-actions identity-wide"><button type="submit" disabled={busy} aria-busy={busy}>{tr(item?'invSave':'invCreate')}</button></div>
 </form>

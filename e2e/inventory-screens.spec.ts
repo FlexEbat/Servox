@@ -588,3 +588,144 @@ test("Stored archive is read-only even for an administrator; stale step-up canno
   expect(s.rows).toHaveLength(2);
   expect(s.external).toBe(0);
 });
+
+test("BUG-38: renaming an existing card preserves its multiline description and normalizes its name", async ({
+  page,
+}) => {
+  const s = await fixture(page);
+  const notes = "  Первая строка\n\tВторая строка  ";
+  s.rows[0].description = notes;
+  await page.goto(origin() + "/servers/41");
+  await button(page, "Изменить карточку").click();
+  const dlg = page.getByRole("dialog");
+  await expect(dlg.getByLabel("Описание")).toHaveValue(notes);
+  await dlg.getByLabel("Название карточки").fill("e\u0301".repeat(64));
+  await dlg.getByRole("button", { name: "Сохранить изменения" }).click();
+  await expect(dlg).toBeHidden({ timeout: 2000 });
+  expect(s.writes).toEqual([
+    { p: "/servers/41", m: "PATCH", b: { name: "é".repeat(64) } },
+  ]);
+  expect(s.rows[0].description).toBe(notes);
+  await page.goto(origin() + "/servers");
+  await button(page, "Изменить секцию").click();
+  const group = page.getByRole("dialog");
+  await group.getByLabel("Название секции").fill("e\u0301".repeat(64));
+  await group.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(group).toBeHidden({ timeout: 2000 });
+  expect(s.groups[0].name).toBe("é".repeat(64));
+  expect(s.external).toBe(0);
+});
+
+function holding(method: string, target: string, firstFailure = false) {
+  let release!: () => void,
+    held = true;
+  const wait = new Promise<void>((ok) => {
+    release = ok;
+  });
+  return {
+    release,
+    custom: async (p: string, m: string, r: Route) => {
+      if (!held || p !== target || m !== method) return false;
+      held = false;
+      await wait;
+      if (firstFailure) {
+        await r.fulfill({
+          status: 400,
+          json: {
+            error: { code: "name_invalid", field: "name" },
+            request_id: "fixture",
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
+test("BUG-39: card metadata fields lock while saving and restore the draft and focus after rejection", async ({
+  page,
+}) => {
+  const gate = holding("PATCH", "/servers/41", true);
+  const s = await fixture(page, { custom: gate.custom });
+  await page.goto(origin() + "/servers/41");
+  await button(page, "Изменить карточку").click();
+  const dlg = page.getByRole("dialog");
+  await dlg.getByLabel("Название карточки").fill("Новая запись");
+  await dlg.getByRole("button", { name: "Сохранить изменения" }).click();
+  try {
+    await expect.poll(() => s.writes.length).toBe(1);
+    for (const name of [
+      "Название карточки",
+      "Адрес узла",
+      "Порт",
+      "Секция",
+      "Страна",
+      "Теги",
+      "Описание",
+    ])
+      await expect(dlg.getByLabel(name, { exact: true })).toBeDisabled({
+        timeout: 1500,
+      });
+  } finally {
+    gate.release();
+  }
+  await expect(dlg.getByLabel("Название карточки")).toBeFocused();
+  await expect(dlg.getByLabel("Название карточки")).toHaveValue("Новая запись");
+  await dlg.getByLabel("Название карточки").fill("Исправлено");
+  await dlg.getByRole("button", { name: "Сохранить изменения" }).click();
+  await expect(dlg).toBeHidden();
+  expect(s.rows[0].name).toBe("Исправлено");
+  expect(s.writes).toHaveLength(2);
+  expect(s.external).toBe(0);
+});
+test("BUG-39: section name and order remain locked until their change is saved", async ({
+  page,
+}) => {
+  const gate = holding("PATCH", "/groups/3");
+  const s = await fixture(page, { custom: gate.custom });
+  await page.goto(origin() + "/servers");
+  await button(page, "Изменить секцию").click();
+  const dlg = page.getByRole("dialog");
+  await dlg.getByLabel("Название секции").fill("Новый раздел");
+  await dlg.getByRole("button", { name: "Сохранить", exact: true }).click();
+  try {
+    await expect.poll(() => s.writes.length).toBe(1);
+    await expect(dlg.getByLabel("Название секции")).toBeDisabled({
+      timeout: 1500,
+    });
+    await expect(dlg.getByLabel("Порядок секции")).toBeDisabled();
+  } finally {
+    gate.release();
+  }
+  await expect(dlg).toBeHidden();
+  expect(s.groups[0].name).toBe("Новый раздел");
+  expect(s.external).toBe(0);
+});
+test("BUG-39: maintenance deadline cannot be replaced while its request is pending", async ({
+  page,
+}) => {
+  const gate = holding("PUT", "/servers/41/maintenance");
+  const s = await fixture(page, { custom: gate.custom, role: "operator" });
+  await page.goto(origin() + "/servers/41");
+  const input = page.getByLabel("Обслуживание до");
+  const future = await page.evaluate(() => {
+    const d = new Date(Date.now() + 86400000);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16);
+  });
+  await input.fill(future);
+  await button(page, "Сохранить период").click();
+  try {
+    await expect.poll(() => s.writes.length).toBe(1);
+    await expect(input).toBeDisabled({ timeout: 1500 });
+    await expect(input).toHaveValue(future);
+  } finally {
+    gate.release();
+  }
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue("");
+  expect(s.rows[0].maintenance_until).toBe(s.writes[0].b.until);
+  expect(s.external).toBe(0);
+});

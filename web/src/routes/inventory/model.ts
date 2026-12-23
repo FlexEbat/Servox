@@ -143,9 +143,24 @@ const bad = (field: string, key: TextKey): Feedback => ({
   field,
   text: tr(key),
 });
+// Names use NFC; descriptions retain their Unicode and surrounding spaces.
+const lineEndings = (text: string) => text.replace(/\r\n?/g, "\n");
+const unsafeText = (text: string) =>
+  /[\p{Cc}\p{Cf}]/u.test(text.replace(/[\n\t]/g, ""));
+export function inventoryName(raw: string): string {
+  const text = lineEndings(raw);
+  const name = text.trim().normalize("NFC");
+  return name &&
+    [...name].length <= 64 &&
+    !unsafeText(text) &&
+    !/[\n\t]/.test(name)
+    ? name
+    : "";
+}
 export function validateDraft(v: Draft): { value: CardValues } | Feedback {
-  const name = v.name.trim(),
+  const name = inventoryName(v.name),
     host = v.host.trim(),
+    description = lineEndings(v.description),
     tags = [
       ...new Set(
         v.tags
@@ -155,8 +170,7 @@ export function validateDraft(v: Draft): { value: CardValues } | Feedback {
       ),
     ],
     port = Number(v.port);
-  if (!name || [...name].length > 64 || /\p{Cc}/u.test(name))
-    return bad("name", "invBadName");
+  if (!name) return bad("name", "invBadName");
   if (!validHost(v.host)) return bad("host", "invBadHost");
   if (
     !/^\d+$/.test(v.port) ||
@@ -169,7 +183,7 @@ export function validateDraft(v: Draft): { value: CardValues } | Feedback {
     return bad("group_id", "invBadGroup");
   if (v.country && !countries.includes(v.country))
     return bad("country", "invBadCountry");
-  if ([...v.description].length > 500 || /\p{Cc}/u.test(v.description))
+  if ([...description].length > 500 || unsafeText(description))
     return bad("description", "invBadDesc");
   if (
     tags.length > 20 ||
@@ -183,7 +197,7 @@ export function validateDraft(v: Draft): { value: CardValues } | Feedback {
       port,
       group_id: v.group_id || null,
       country: v.country,
-      description: v.description,
+      description,
       tags,
     },
   };
