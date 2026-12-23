@@ -155,15 +155,11 @@ func (t *AuthTx) protectAdmin(old User, remove bool) error {
 			return e
 		}
 		if local == "false" {
-			issuer, _, e := t.OIDCIdentity(old.ID)
+			another, e := t.HasVerifiedOIDCAdminExcept(old.ID)
 			if e != nil {
 				return e
 			}
-			n, e = t.CountOIDCAdmins(issuer)
-			if e != nil {
-				return e
-			}
-			if n <= 1 {
+			if !another {
 				return ErrLastAdmin
 			}
 		}

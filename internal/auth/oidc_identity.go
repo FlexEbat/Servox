@@ -84,11 +84,7 @@ func (s *Service) finishIdentity(ctx context.Context, c Client, st oidcState, v 
 			if e = t.RevokeIdentity(u.ID, now); e != nil {
 				return e
 			}
-			if current.VerifiedAdmin == u.ID {
-				current.VerifiedAdmin = 0
-				return current.save(t)
-			}
-			return nil
+			return current.removeVerifiedAdmin(t, u.ID)
 		}
 		if found && u.Disabled || !found && !st.Config.AutoCreate {
 			return deny(403, "forbidden")
@@ -124,11 +120,7 @@ func (s *Service) finishIdentity(ctx context.Context, c Client, st oidcState, v 
 				if e = t.RevokeIdentity(oldID, now); e != nil {
 					return e
 				}
-				if current.VerifiedAdmin == oldID {
-					current.VerifiedAdmin = 0
-					return current.save(t)
-				}
-				return nil
+				return current.removeVerifiedAdmin(t, oldID)
 			}
 		} else {
 			u, e = t.CreateOIDC(profile, identity.role, id.Issuer, id.Subject, now)
@@ -145,11 +137,11 @@ func (s *Service) finishIdentity(ctx context.Context, c Client, st oidcState, v 
 		var ss store.Session
 		if v.Session != "" {
 			var ok bool
-			ss, ok, e = t.GetSession(v.Session)
+			ss, ok, e = liveStepSession(t, v.Session, u.ID, p, now)
 			if e != nil {
 				return e
 			}
-			if !ok || ss.UserID != u.ID || ss.Expired(now, time.Duration(p.Idle)*time.Minute, time.Duration(p.Absolute)*time.Hour) {
+			if !ok {
 				denied = deny(401, "unauthenticated")
 				return nil
 			}
@@ -196,14 +188,38 @@ func (s *Service) finishIdentity(ctx context.Context, c Client, st oidcState, v 
 	}
 	return out, v.Next, nil
 }
+
+// The caller commits retirement before returning 401. Never retire someone
+// else's session or translate a storage failure into an authentication denial.
+func liveStepSession(t *store.AuthTx, id string, owner int64, p Policies, now time.Time) (store.Session, bool, error) {
+	ss, found, e := t.GetSession(id)
+	if e != nil || !found || ss.UserID != owner {
+		return store.Session{}, false, e
+	}
+	if ss.Expired(now, time.Duration(p.Idle)*time.Minute, time.Duration(p.Absolute)*time.Hour) {
+		_, e = t.DeleteSession(id, owner)
+		return store.Session{}, false, e
+	}
+	return ss, true, nil
+}
+
 func recordVerified(t *store.AuthTx, st oidcState, u store.User) error {
 	st.Verified = true
 	if u.Role == store.RoleAdmin {
-		st.VerifiedAdmin = u.ID
-	} else if st.VerifiedAdmin == u.ID {
-		st.VerifiedAdmin = 0
+		if !slices.Contains(st.VerifiedAdmins, u.ID) {
+			st.VerifiedAdmins = append(st.VerifiedAdmins, u.ID)
+		}
+	} else if i := slices.Index(st.VerifiedAdmins, u.ID); i >= 0 {
+		st.VerifiedAdmins = slices.Delete(st.VerifiedAdmins, i, i+1)
 	}
 	return st.save(t)
+}
+func (st oidcState) removeVerifiedAdmin(t *store.AuthTx, id int64) error {
+	if i := slices.Index(st.VerifiedAdmins, id); i >= 0 {
+		st.VerifiedAdmins = slices.Delete(st.VerifiedAdmins, i, i+1)
+		return st.save(t)
+	}
+	return nil
 }
 func needsEnrollment(u store.User, p Policies) bool {
 	return p.Require2FA && !u.TOTPEnabled && (u.AuthSource != "oidc" || !p.trustIDP)

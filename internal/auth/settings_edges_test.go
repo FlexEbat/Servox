@@ -128,7 +128,7 @@ func TestS3_9ConfigurationRejectsUnknownAdministrativeState(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		st.VerifiedAdmin = 9999
+		st.VerifiedAdmins = []int64{9999}
 		return st.save(tx)
 	})
 	l.denied(r, "settings.patch", attrs(map[string]any{"auth.local_login_enabled": false}), "oidc_not_verified")

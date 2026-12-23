@@ -171,11 +171,11 @@ func (s *Service) Second(ctx context.Context, c Client, raw, code string) (Resul
 		}
 		if pre.OIDCGeneration != "" {
 			if pre.StepSession != "" {
-				ss, ok, e := t.GetSession(pre.StepSession)
+				ss, ok, e := liveStepSession(t, pre.StepSession, u.ID, p, now)
 				if e != nil {
 					return e
 				}
-				if !ok || ss.UserID != u.ID || ss.Expired(now, time.Duration(p.Idle)*time.Minute, time.Duration(p.Absolute)*time.Hour) {
+				if !ok {
 					rejected = deny(401, "unauthenticated")
 					return nil
 				}

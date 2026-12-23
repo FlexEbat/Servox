@@ -9,14 +9,19 @@ import (
 const OIDCSecretPurpose = "oidc.client_secret_enc" // #nosec G101 -- Domain-separation label, not a credential.
 
 func (t *AuthTx) SetSettingJSON(k string, v json.RawMessage) error { return t.PutSetting(t.ctx, k, v) }
-func (t *AuthTx) CountOIDCAdmins(issuer string) (int, error) {
-	var n int
-	e := t.db.QueryRowContext(t.ctx, "SELECT count(*) FROM user WHERE oidc_issuer=? AND auth_source='oidc' AND role='admin' AND disabled=0", issuer).Scan(&n)
-	return n, e
-}
-func (t *AuthTx) ActiveOIDCAdmin(id int64, issuer string) (bool, error) {
+
+// HasVerifiedOIDCAdminExcept checks recorded full verification in the current
+// provider generation against the live account, in the caller's transaction.
+// Older format-1 records contain exactly one verified administrator.
+func (t *AuthTx) HasVerifiedOIDCAdminExcept(excluded int64) (bool, error) {
 	var ok bool
-	e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM user WHERE id=? AND auth_source='oidc' AND oidc_issuer=? AND role='admin' AND disabled=0)", id, issuer).Scan(&ok)
+	e := t.db.QueryRowContext(t.ctx, `SELECT EXISTS(
+		SELECT 1 FROM setting s, json_each(COALESCE(json_extract(s.value,'$.verified_admins'),json_array(json_extract(s.value,'$.verified_admin')))) a
+		JOIN user u ON u.id=a.value
+		WHERE s.key='oidc' AND json_extract(s.value,'$.format')=1 AND json_extract(s.value,'$.generation')<>''
+		AND json_extract(s.value,'$.verified')=1 AND json_extract(s.value,'$.config.enabled')=1
+		AND a.type='integer' AND u.id<>? AND u.auth_source='oidc' AND u.role='admin' AND u.disabled=0
+		AND u.oidc_issuer=json_extract(s.value,'$.config.issuer'))`, excluded).Scan(&ok)
 	return ok, e
 }
 func (t *AuthTx) OIDCIdentity(id int64) (string, string, error) {

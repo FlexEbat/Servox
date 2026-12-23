@@ -204,6 +204,71 @@ test("S3.12: routes preserve roles, enrollment and the public login choices", as
   await expect(page.getByLabel("Пароль", { exact: true })).toBeVisible();
   await expect(page.locator("a[href*='/auth/oidc/start']")).toHaveCount(0);
 });
+test("BUG-32: an active OIDC session stays on the second factor until the server confirms it", async ({
+  page,
+}) => {
+  let attempts = 0;
+  let earlyReads = 0;
+  let verified = false;
+  const allow = latch();
+  const f = await stub(page, {
+    source: "oidc",
+    custom: async (p, m, route) => {
+      if (p === "/auth/oidc/callback") {
+        await route.fulfill({
+          status: 303,
+          headers: { Location: "/login/totp?next=%2Fsettings" },
+        });
+        return true;
+      }
+      if (p === "/auth/totp" && m === "POST") {
+        ++attempts;
+        if (attempts === 1) {
+          await route.fulfill({
+            status: 401,
+            json: {
+              error: { code: "invalid_credentials", field: "code" },
+              request_id: "sample",
+            },
+          });
+        } else {
+          await allow.wait;
+          verified = true;
+          await route.fulfill({ status: 204 });
+        }
+        return true;
+      }
+      if (p.startsWith("/settings") && !verified) ++earlyReads;
+      return false;
+    },
+  });
+  const challenge = /\/login\/totp\?next=%2Fsettings$/;
+  try {
+    await page.goto(f.origin + "/api/v1/auth/oidc/callback");
+    const code = page.getByLabel("Код приложения или восстановления");
+    await expect(code).toBeVisible();
+    await expect(page).toHaveURL(challenge);
+    await code.fill("111111");
+    const confirm = page.getByRole("button", { name: "Подтвердить код" });
+    await confirm.click();
+    await expect(code).toHaveAttribute("aria-invalid", "true");
+    await expect(page).toHaveURL(challenge);
+    await code.fill("222222");
+    await confirm.click();
+    await expect.poll(() => attempts).toBe(2);
+    await expect(page).toHaveURL(challenge);
+    expect(earlyReads).toBe(0);
+    allow.release();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "Настройки безопасности",
+    );
+    expect(earlyReads).toBe(0);
+    expect(f.safety).toEqual({ unsafeURL: false, unexpected: 0 });
+  } finally {
+    allow.release();
+  }
+});
 test("S3.5 S3.12: exact audit filters, pagination, read-only details and verification", async ({
   page,
 }) => {

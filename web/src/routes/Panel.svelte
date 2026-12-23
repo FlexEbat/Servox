@@ -91,6 +91,12 @@
         screen = "setup";
         return;
       }
+      if (path === "/login/totp") {
+        // An OIDC step-up keeps its existing session until the local factor
+        // succeeds. Only the server handling /auth/totp can finish the flow.
+        screen = "second";
+        return;
+      }
       await current();
     } catch (e) {
       if (path === "/") {
@@ -98,10 +104,6 @@
         return;
       }
       if (e instanceof APIError && e.status === 401) {
-        if (path === "/login/totp") {
-          screen = "second";
-          return;
-        }
         if (path === "/login" || path === "/setup") {
           screen = "login";
           return;

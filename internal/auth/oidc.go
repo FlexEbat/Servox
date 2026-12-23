@@ -53,8 +53,15 @@ func (s *Service) discover(ctx context.Context, st oidcState) (providerInfo, err
 		return out, deny(502, "oidc_unavailable") // servox-cov:uncovered: The pinned provider has already decoded this same jwks_uri field as a string before returning its immutable discovery bytes.
 	}
 	ep := p.Endpoint()
-	for _, raw := range []string{ep.AuthURL, ep.TokenURL, meta.JWKS} {
-		if !validIssuer(raw) || s.guard.CheckURL(ctx, raw) != nil {
+	// OAuth2 appends the generated authorization parameters, and sends the
+	// token parameters in a form. Forbid collisions; retain provider-specific
+	// static queries on all HTTPS endpoints, including the JWKS locator.
+	for _, endpoint := range []struct{ raw, reserved string }{
+		{ep.AuthURL, "response_type response_mode client_id redirect_uri scope state nonce code_challenge code_challenge_method prompt max_age request request_uri"},
+		{ep.TokenURL, "grant_type code redirect_uri client_id client_secret code_verifier client_assertion client_assertion_type"},
+		{meta.JWKS, ""},
+	} {
+		if !validEndpoint(endpoint.raw, endpoint.reserved) || s.guard.CheckURL(ctx, endpoint.raw) != nil {
 			return out, deny(400, "outbound_denied")
 		}
 	}

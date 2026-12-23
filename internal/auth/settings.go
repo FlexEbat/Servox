@@ -45,12 +45,12 @@ type OIDCConfig struct {
 	TrustIDPMFA    bool                  `json:"trust_idp_mfa"`
 }
 type oidcState struct {
-	Format        int        `json:"format"`
-	Generation    string     `json:"generation"`
-	Config        OIDCConfig `json:"config"`
-	Secret        string     `json:"client_secret_enc"`
-	Verified      bool       `json:"verified"`
-	VerifiedAdmin int64      `json:"verified_admin"`
+	Format         int        `json:"format"`
+	Generation     string     `json:"generation"`
+	Config         OIDCConfig `json:"config"`
+	Secret         string     `json:"client_secret_enc"`
+	Verified       bool       `json:"verified"`
+	VerifiedAdmins []int64    `json:"verified_admins,omitempty"`
 }
 type OIDCView struct {
 	OIDCConfig
@@ -81,8 +81,18 @@ func readOIDC(t *store.AuthTx) (oidcState, error) {
 	}
 	d := json.NewDecoder(strings.NewReader(v))
 	d.DisallowUnknownFields()
-	if e = d.Decode(&s); e != nil || s.Format != 1 || s.Generation == "" {
+	// Accept the original single-admin representation without crediting any
+	// unverified account; the next write emits only the multi-admin form.
+	var saved struct {
+		*oidcState
+		LegacyAdmin int64 `json:"verified_admin"`
+	}
+	saved.oidcState = &s
+	if e = d.Decode(&saved); e != nil || s.Format != 1 || s.Generation == "" {
 		return s, errUnknownOIDC
+	}
+	if len(s.VerifiedAdmins) == 0 && saved.LegacyAdmin > 0 {
+		s.VerifiedAdmins = []int64{saved.LegacyAdmin}
 	}
 	return s, nil
 }
@@ -91,7 +101,28 @@ var claimName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9._:/-]{0,127}$")
 
 func validIssuer(raw string) bool {
 	u, e := url.Parse(raw)
-	return len(raw) <= 2048 && e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Opaque == "" && u.Fragment == "" && u.RawQuery == "" && !u.ForceQuery && !strings.Contains(raw, "#") && !strings.HasSuffix(u.Host, ":")
+	return e == nil && validProviderURL(raw, u) && u.RawQuery == "" && !u.ForceQuery
+}
+
+func validProviderURL(raw string, u *url.URL) bool {
+	return len(raw) <= 2048 && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Opaque == "" && !strings.Contains(raw, "#") && !strings.HasSuffix(u.Host, ":")
+}
+
+func validEndpoint(raw string, reserved string) bool {
+	u, e := url.Parse(raw)
+	if e != nil || !validProviderURL(raw, u) {
+		return false
+	}
+	query, e := url.ParseQuery(u.RawQuery)
+	if e != nil {
+		return false
+	}
+	for name := range strings.FieldsSeq(reserved) {
+		if query.Has(name) {
+			return false
+		}
+	}
+	return true
 }
 func domain(v string) bool {
 	if len(v) > 253 || !strings.Contains(v, ".") {
@@ -149,7 +180,7 @@ func (s *Service) editOIDC(t *store.AuthTx, old oidcState, m map[string]json.Raw
 			old.Config.Enabled = false
 			old.Generation = token()
 			old.Verified = false
-			old.VerifiedAdmin = 0
+			old.VerifiedAdmins = nil
 			if e = t.InvalidateOIDC(now); e != nil {
 				return zero, e
 			}
@@ -215,10 +246,10 @@ func checkDisableLocal(t *store.AuthTx) error {
 	if e != nil {
 		return e
 	}
-	if !st.Config.Enabled || !st.Verified || st.VerifiedAdmin <= 0 {
+	if !st.Config.Enabled || !st.Verified || len(st.VerifiedAdmins) == 0 {
 		return deny(409, "oidc_not_verified")
 	}
-	active, e := t.ActiveOIDCAdmin(st.VerifiedAdmin, st.Config.Issuer)
+	active, e := t.HasVerifiedOIDCAdminExcept(0)
 	if e != nil {
 		return e
 	}

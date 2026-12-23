@@ -83,20 +83,24 @@ func TestS3_11StorageErrorsCannotGrantTokensOrChangeSettings(t *testing.T) {
 						if e != nil {
 							return e
 						}
-						metadata, e := json.Marshal(map[string]any{"format": 1, "generation": "fixture-generation", "verified": true, "verified_admin": u.ID, "config": map[string]any{"issuer": issuer, "enabled": true, "trust_idp_mfa": true}})
+						saved := map[string]any{"format": 1, "generation": "fixture-generation", "verified": true, "verified_admin": u.ID, "config": map[string]any{"issuer": issuer, "enabled": true, "trust_idp_mfa": true}}
+						if op == "protect-issuer-admin" {
+							other, e := tx.CreateOIDC(validate.UserInput{Username: "second-federated", Locale: "ru", Timezone: "UTC", Theme: "system"}, store.RoleAdmin, issuer, "second-subject", now)
+							if e != nil {
+								return e
+							}
+							delete(saved, "verified_admin")
+							saved["verified_admins"] = []int64{u.ID, other.ID}
+							if e = tx.SetSettingJSON("auth.local_login_enabled", json.RawMessage("false")); e != nil {
+								return e
+							}
+						}
+						metadata, e := json.Marshal(saved)
 						if e != nil {
 							return e
 						}
 						if e = tx.SetSettingJSON("oidc", metadata); e != nil {
 							return e
-						}
-						if op == "protect-issuer-admin" {
-							if _, e := tx.CreateOIDC(validate.UserInput{Username: "second-federated", Locale: "ru", Timezone: "UTC", Theme: "system"}, store.RoleAdmin, issuer, "second-subject", now); e != nil {
-								return e
-							}
-							if e = tx.SetSettingJSON("auth.local_login_enabled", json.RawMessage("false")); e != nil {
-								return e
-							}
 						}
 						if _, e = tx.CreateToken(store.APIToken{UserID: u.ID, Name: "federated", Role: store.RoleAdmin, Allow: []string{}, ExpiresAt: now.Add(time.Hour).Format(time.RFC3339)}, hashText("svx_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE")); e != nil {
 							return e
