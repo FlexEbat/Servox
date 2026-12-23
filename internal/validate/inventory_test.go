@@ -18,7 +18,7 @@ func TestS4_1ServerMetadataBoundsAndNormalization(t *testing.T) {
 			t.Fatalf("host %q: %q, %v", raw, s, c)
 		}
 	}
-	for _, raw := range []string{"", "exa\u200bmple.invalid", "exa\u00admple.invalid", "[db.invalid]", "[192.0.2.9]", "[missing", "fe80::1%lo", "https://example.invalid", "db.invalid:22", "[::1]:22", "a b", "a/b", "a@b.invalid", "bad..invalid", "bad_.invalid", "a?.invalid", "bad%25.invalid", "0.1.2.999", strings.Repeat("a", 254), strings.Repeat("a", 64) + ".invalid", "-a.invalid", "a-.invalid", "."} {
+	for _, raw := range []string{"", "exa\u034fmple.invalid", "exa\ufe0fmple.invalid", "exa\u200bmple.invalid", "exa\u00admple.invalid", "[db.invalid]", "[192.0.2.9]", "[missing", "fe80::1%lo", "https://example.invalid", "db.invalid:22", "[::1]:22", "a b", "a/b", "a@b.invalid", "bad..invalid", "bad_.invalid", "a?.invalid", "bad%25.invalid", "0.1.2.999", strings.Repeat("a", 254), strings.Repeat("a", 64) + ".invalid", "-a.invalid", "a-.invalid", "."} {
 		if _, c := Host(raw); c == "" {
 			t.Fatalf("invalid address %q accepted", raw)
 		}

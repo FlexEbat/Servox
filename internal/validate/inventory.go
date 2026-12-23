@@ -61,7 +61,12 @@ func Host(raw string) (string, Code) {
 	if c != "" {
 		return "", c
 	}
-	if SafeDisplay(s) != s {
+	// IDNA may map invisible format characters, variation selectors and
+	// grapheme joiners away. Never store a different-looking address than
+	// the one the operator can review.
+	if strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	}) {
 		return "", "host_invalid"
 	}
 	bracket := strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]")
