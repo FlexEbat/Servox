@@ -17,7 +17,7 @@ import (
 
 type route struct{ method, path, op, fields, audit string }
 
-var authRoutes = slices.Concat(setupRoutes, loginRoutes, meRoutes, usersRoutes, identityRoutes)
+var authRoutes = slices.Concat(setupRoutes, loginRoutes, meRoutes, usersRoutes, identityRoutes, inventoryRoutes)
 
 var loginRoutes = []route{
 	{"POST", "auth/login", "login", "username password", "auth.login"}, {"POST", "auth/totp", "totp", "code", "auth.totp"}, {"POST", "auth/logout", "logout", "", "auth.logout"}, {"GET", "auth/me", "me", "", ""}, {"POST", "auth/step-up", "step", "password code", "auth.step_up"},
@@ -118,6 +118,9 @@ func requestIP(r *http.Request, o Options) string {
 	return ip.String()
 }
 func readInput(r *http.Request, rt route, id string) (auth.Input, error) {
+	if auth.InventoryRole(rt.op) != "" {
+		return readInventory(r, rt, id)
+	}
 	if identityRoute(rt.op) {
 		return identityInput(r, rt, id)
 	}
@@ -325,7 +328,7 @@ func deliverAuth(w http.ResponseWriter, op string, result auth.Result, secure bo
 		w.WriteHeader(http.StatusNoContent)
 	} else {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if op == "setup" || op == "users.create" || op == "tokens.create" {
+		if op == "setup" || op == "users.create" || op == "tokens.create" || op == "servers.create" || op == "groups.create" {
 			w.WriteHeader(201)
 		}
 		_ = json.NewEncoder(w).Encode(result.Data)

@@ -29,7 +29,11 @@ func AuditContext(ctx context.Context, action, id, remote string) context.Contex
 	}
 	num, _ := validate.ParseID(id)
 	kind, _, _ := strings.Cut(action, ".")
-	return context.WithValue(ctx, eventKey{}, &eventInfo{action != "", audit.Record{Action: action, EntityType: kind, EntityID: num, ActorType: "anonymous", IP: addr}})
+	r := audit.Record{Action: action, EntityType: kind, EntityID: num, ActorType: "anonymous", IP: addr}
+	if kind == "server" {
+		r.ServerID = num
+	}
+	return context.WithValue(ctx, eventKey{}, &eventInfo{action != "", r})
 }
 func markActor(ctx context.Context, typ string, id int64, name string) {
 	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok {
@@ -39,6 +43,9 @@ func markActor(ctx context.Context, typ string, id int64, name string) {
 	}
 }
 func withUserTarget(ctx context.Context, id int64) context.Context {
+	return withTarget(ctx, "user", id)
+}
+func withTarget(ctx context.Context, kind string, id int64) context.Context {
 	v, ok := ctx.Value(eventKey{}).(*eventInfo)
 	if !ok || id == 0 {
 		return ctx
@@ -46,7 +53,12 @@ func withUserTarget(ctx context.Context, id int64) context.Context {
 	// Do not attach a potentially rolled-back ID to the surrounding request:
 	// an independent failure event must never name an uncommitted account.
 	info := *v
-	info.record.EntityType = "user"
+	if kind != "" {
+		info.record.EntityType = kind
+	}
+	if info.record.EntityType == "server" {
+		info.record.ServerID = id
+	}
 	info.record.EntityID = id
 	return context.WithValue(ctx, eventKey{}, &info)
 }

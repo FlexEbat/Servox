@@ -14,22 +14,23 @@ import (
 )
 
 type Input struct {
-	Identity    map[string]json.RawMessage `json:"-"`
-	Filter      audit.Filter               `json:"-"`
-	Token       string                     `json:"token"`
-	Username    string                     `json:"username"`
-	Password    string                     `json:"password"`
-	NewPassword string                     `json:"new_password"`
-	Code        string                     `json:"code"`
-	DisplayName *string                    `json:"display_name"`
-	Email       *string                    `json:"email"`
-	Role        *string                    `json:"role"`
-	Locale      *string                    `json:"locale"`
-	Theme       *string                    `json:"theme"`
-	Timezone    *string                    `json:"timezone"`
-	Disabled    *bool                      `json:"disabled"`
-	ID          string                     `json:"-"`
-	Page        store.Page                 `json:"-"`
+	InventoryFilter store.InventoryFilter      `json:"-"`
+	Identity        map[string]json.RawMessage `json:"-"`
+	Filter          audit.Filter               `json:"-"`
+	Token           string                     `json:"token"`
+	Username        string                     `json:"username"`
+	Password        string                     `json:"password"`
+	NewPassword     string                     `json:"new_password"`
+	Code            string                     `json:"code"`
+	DisplayName     *string                    `json:"display_name"`
+	Email           *string                    `json:"email"`
+	Role            *string                    `json:"role"`
+	Locale          *string                    `json:"locale"`
+	Theme           *string                    `json:"theme"`
+	Timezone        *string                    `json:"timezone"`
+	Disabled        *bool                      `json:"disabled"`
+	ID              string                     `json:"-"`
+	Page            store.Page                 `json:"-"`
 }
 type access struct {
 	u   store.User
@@ -87,6 +88,16 @@ func (s *Service) authorized(ctx context.Context, raw, op string, act func(*stor
 		if (strings.HasPrefix(op, "users.") || strings.HasPrefix(op, "audit.") || strings.HasPrefix(op, "settings.")) && u.Role != store.RoleAdmin {
 			return deny(403, "forbidden")
 		}
+		if minRole := InventoryRole(op); minRole != "" {
+			if rank(u.Role) < rank(minRole) {
+				return deny(403, "forbidden")
+			}
+			if op == "servers.forget" {
+				if e := a.requireStep(); e != nil {
+					return e
+				}
+			}
+		}
 		if act == nil {
 			return nil
 		}
@@ -140,7 +151,7 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 		}
 		result, e = s.perform(t, a, op, in)
 		if e == nil {
-			e = s.event(t, withUserTarget(ctx, result.targetUserID), "", "ok", 0)
+			e = s.event(t, withTarget(withUserTarget(ctx, result.targetUserID), "", result.inventoryTarget), "", "ok", 0)
 		}
 		if sensitive {
 			if e == nil {
@@ -166,6 +177,9 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 func (s *Service) perform(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 	var out Result
 	u := a.u
+	if InventoryRole(op) != "" {
+		return inventory(t, a, op, in)
+	}
 	switch op {
 	case "me":
 		out.Data = map[string]any{"user": u.UserView, "policies": a.p, "needs_enrollment": needsEnrollment(u, a.p), "step_up_until": a.s.StepUpUntil}
