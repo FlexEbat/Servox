@@ -24,6 +24,7 @@
     "uplot": "1.6.32"
   },
   "devDependencies": {
+    "@sveltejs/ts-content-mapper": "0.2.2",
     "@vitest/coverage-v8": "5.1.2",
     "eslint": "10.17.0",
     "prettier": "3.10.3",

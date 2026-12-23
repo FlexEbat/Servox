@@ -59,6 +59,39 @@ class BUG13CoverageExceptions(unittest.TestCase):
                 rules = [m["ruleId"] for m in result["messages"]]
                 self.assertEqual(rules, [] if status == 0 else ["servox/safe"])
 
+    def test_native_svelte_checks_component_script_and_markup(self):
+        """BUG-42: A successful check must actually type-check Svelte components."""
+        web = ROOT / "web"
+        # Put the isolated project below web so it resolves precisely the locked
+        # type checker and mapper without installing or fetching anything.
+        with tempfile.TemporaryDirectory(dir=web, prefix="svelte-probe-") as work:
+            project = Path(work)
+            config = project / "tsconfig.json"
+            config.write_bytes((web / "tsconfig.json").read_bytes())
+            source = project / "src"
+            source.mkdir()
+            component = source / "Probe.svelte"
+            command = [str(web / "node_modules/.bin/svelte-check"), "--workspace", work,
+                       "--tsconfig", str(config), "--fail-on-warnings", "--output", "machine-verbose"]
+            for value, method, code in [('"ok"', "toUpperCase()", None),
+                                        ("7", "toUpperCase()", 2322),
+                                        ('"ok"', "missingCatalogMember()", 2339)]:
+                with self.subTest(value=value, method=method):
+                    component.write_text(f'<script lang="ts">const value: string = {value};</script>'
+                                         f'<p>{{value.{method}}}</p>\n')
+                    run = subprocess.run(command, cwd=project, capture_output=True,
+                                         text=True, timeout=90)
+                    self.assertEqual(run.returncode, 0 if code is None else 1)
+                    rows = [json.loads(payload) for line in run.stdout.splitlines()
+                            if (payload := line.partition(" ")[2]).startswith("{")]
+                    errors = [d for d in rows if d.get("type") == "ERROR"]
+                    if code is None:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertTrue(any(Path(d.get("filename", "")).name == component.name
+                                            and str(d.get("code")) == str(code) for d in errors),
+                                        "expected a TypeScript diagnostic in the authored component")
+
     def test_raw_go_counter_and_exact_source_marker(self):
         """BUG-13: Go raw counters are never modified by a source marker."""
         with tempfile.TemporaryDirectory() as work:
