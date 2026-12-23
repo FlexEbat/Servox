@@ -1,0 +1,12 @@
+{
+  "name": "servox-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test --workers=1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@axe-core/playwright": "4.14.1"
+  }
+}

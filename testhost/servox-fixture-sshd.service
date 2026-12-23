@@ -1,0 +1,7 @@
+[Unit]
+Description=Servox integration OpenSSH server
+DefaultDependencies=no
+[Service]
+Type=simple
+ExecStart=/usr/sbin/sshd -D -e -f /etc/ssh/servox_sshd_config
+Restart=no

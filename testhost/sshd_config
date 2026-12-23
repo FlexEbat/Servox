@@ -1,0 +1,16 @@
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+AuthorizedKeysFile .ssh/authorized_keys
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+AllowUsers servox-test
+ForceCommand /usr/local/bin/servox-fixture-check
+DisableForwarding yes
+PermitTTY no
+PermitUserEnvironment no
+UsePAM no
+PidFile /run/sshd.pid

@@ -1,0 +1,8 @@
+# No ignored source or generated lines. Pure code additionally has a decision gate.
+profile: coverage.out
+threshold:
+  total: 90
+force-annotation-comment: true
+override:
+  - path: '(^|/)internal/(validate|i18n)(/|$)|(^|/)internal/secrets/(seal|redact)\.go$|(^|/)internal/httpapi/safe_redirect\.go$|(^|/)scripts/check-[^/]+/validate\.go$'
+    threshold: 100
