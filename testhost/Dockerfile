@@ -5,7 +5,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends systemd openssh-server sudo passwd \
     && rm -rf /var/lib/apt/lists/* && rm -f /etc/ssh/ssh_host_* && : >/etc/machine-id
 
-FROM quay.io/rockylinux/rockylinux:9 AS rocky-base
+FROM quay.io/rockylinux/rockylinux:10 AS rocky-base
 RUN dnf install -y systemd openssh-server openssh-clients sudo shadow-utils \
     && dnf clean all && rm -f /etc/ssh/ssh_host_* && : >/etc/machine-id
 
