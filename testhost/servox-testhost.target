@@ -1,0 +1,5 @@
+[Unit]
+Description=Servox isolated integration target
+DefaultDependencies=no
+Requires=servox-fixture-sshd.service
+After=servox-fixture-sshd.service

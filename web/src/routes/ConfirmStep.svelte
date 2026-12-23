@@ -1,0 +1,8 @@
+<script lang="ts">
+  import AuthForm from "./AuthForm.svelte";
+  import Card from "../lib/ui/Card.svelte";
+  import { api } from "../lib/api";
+  import { t } from "../i18n/ru";
+  let done = $state(false);
+</script>
+<Card title={t('ru','stepTitle')}><p>{t('ru','stepHint')}</p><AuthForm fields={[{key:'password',label:'password',secret:true,auto:'current-password'},{key:'code',label:'code',auto:'one-time-code'}]} label="confirm" submit={async body=>{await api('/auth/step-up',{method:'POST',body});done=true}}/>{#if done}<p role="status">{t('ru','done')}</p>{/if}</Card>

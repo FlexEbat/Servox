@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!entrypoint.sh
+!fixture-check.sh
+!sshd_config
+!servox-testhost.target
+!servox-fixture-sshd.service
