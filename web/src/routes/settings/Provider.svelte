@@ -214,12 +214,14 @@
     saveError = "";
     const hadSecret = !!secret;
     try {
-      accept(
-        await api<OIDC>("/settings/oidc", {
-          method: "PUT",
-          body: { ...payload(), ...(secret ? { client_secret: secret } : {}) },
-        }),
-      );
+      const response = api<OIDC>("/settings/oidc", {
+        method: "PUT",
+        body: { ...payload(), ...(secret ? { client_secret: secret } : {}) },
+      });
+      // The request is serialized. Do not retain the write-only value in the
+      // DOM while waiting for the server to accept or reject this submission.
+      forget();
+      accept(await response);
       confirm = false;
       notice = tr("oidcSaved");
       testNotice = "";
@@ -253,12 +255,12 @@
 <Card title={tr('oidcTitle')} busy={phase==='loading'||saving}>
 {#if phase==='loading'}<Skeleton label={tr('oidcLoading')}/>{:else if phase==='failed'}<p role="alert">{readError}</p><button class="secondary" onclick={()=>void load()}>{tr('refresh')}</button>
 {:else if base}{#if !base.enabled&&!base.issuer}<EmptyState title={tr('noProvider')} detail={tr('noProviderHint')}/>{:else}<p>{tr(base.verified?'oidcVerified':'oidcUnverified')}</p>{/if}<form class="identity-fields" onsubmit={e=>{e.preventDefault();prepare()}} novalidate>
-{#each toggles as [key,label] (key)}<FormField label={tr(label)}>{#snippet children(id,help,bad)}<Checkbox {id} checked={draft[key]} onchange={v=>draft[key]=v} invalid={bad} describedBy={help}/>{/snippet}</FormField>{/each}
-{#each textFields as [key,label] (key)}<FormField label={tr(label)} error={field===key?saveError:''}>{#snippet children(id,help,bad)}<Input {id} type={key==='issuer'?'url':'text'} value={draft[key]} onchange={v=>draft[key]=v} invalid={bad} describedBy={help} autocomplete="off"/>{/snippet}</FormField>{/each}
-<div bind:this={secretWrap}><FormField label={tr('oidcSecret')} hint={tr(base.has_client_secret?'oidcSecretSet':'oidcSecretNone')}>{#snippet children(id,help,bad)}<PasswordInput {id} value={secret} onchange={v=>secret=v} showLabel={tr('showValue')} hideLabel={tr('hideValue')} invalid={bad} describedBy={help} autocomplete="off"/>{/snippet}</FormField></div>
-<FormField label={tr('oidcScopes')} hint={tr('scopeHint')} error={field==='scopes'?saveError:''}>{#snippet children(id,help,bad)}<Input {id} value={scopeText} onchange={v=>scopeText=v} invalid={bad} describedBy={help} autocomplete="off"/>{/snippet}</FormField>
-<FormField label={tr('oidcDomains')} hint={tr('onePerLine')}>{#snippet children(id,help,bad)}<Textarea {id} value={domains} onchange={v=>domains=v} invalid={bad} describedBy={help} rows={2}/>{/snippet}</FormField>
-{#each roles as role (role)}<FormField label={tr(groupLabels[role])} hint={tr('onePerLine')} error={field==='group_'+role?saveError:''}>{#snippet children(id,help,bad)}<Textarea {id} value={groups[role]} onchange={v=>groups[role]=v} invalid={bad} describedBy={help} rows={2}/>{/snippet}</FormField>{/each}
+{#each toggles as [key,label] (key)}<FormField label={tr(label)}>{#snippet children(id,help,bad)}<Checkbox {id} disabled={saving} checked={draft[key]} onchange={v=>draft[key]=v} invalid={bad} describedBy={help}/>{/snippet}</FormField>{/each}
+{#each textFields as [key,label] (key)}<FormField label={tr(label)} error={field===key?saveError:''}>{#snippet children(id,help,bad)}<Input {id} disabled={saving} type={key==='issuer'?'url':'text'} value={draft[key]} onchange={v=>draft[key]=v} invalid={bad} describedBy={help} autocomplete="off"/>{/snippet}</FormField>{/each}
+<div bind:this={secretWrap}><FormField label={tr('oidcSecret')} hint={tr(base.has_client_secret?'oidcSecretSet':'oidcSecretNone')}>{#snippet children(id,help,bad)}<PasswordInput {id} disabled={saving} value={secret} onchange={v=>secret=v} showLabel={tr('showValue')} hideLabel={tr('hideValue')} invalid={bad} describedBy={help} autocomplete="off"/>{/snippet}</FormField></div>
+<FormField label={tr('oidcScopes')} hint={tr('scopeHint')} error={field==='scopes'?saveError:''}>{#snippet children(id,help,bad)}<Input {id} disabled={saving} value={scopeText} onchange={v=>scopeText=v} invalid={bad} describedBy={help} autocomplete="off"/>{/snippet}</FormField>
+<FormField label={tr('oidcDomains')} hint={tr('onePerLine')}>{#snippet children(id,help,bad)}<Textarea {id} disabled={saving} value={domains} onchange={v=>domains=v} invalid={bad} describedBy={help} rows={2}/>{/snippet}</FormField>
+{#each roles as role (role)}<FormField label={tr(groupLabels[role])} hint={tr('onePerLine')} error={field==='group_'+role?saveError:''}>{#snippet children(id,help,bad)}<Textarea {id} disabled={saving} value={groups[role]} onchange={v=>groups[role]=v} invalid={bad} describedBy={help} rows={2}/>{/snippet}</FormField>{/each}
 {#if saveError&&!field&&!confirm}<p class="identity-wide" role="alert">{saveError}</p>{/if}<div class="identity-actions identity-wide"><button type="submit" disabled={saving||testing} aria-busy={saving}>{tr('oidcSave')}</button></div></form>
 {#if notice}<Toast message={notice} dismissLabel={tr('dismissNotice')} ondismiss={()=>notice=''}/>{/if}
 <div class="management-actions"><p>{tr('oidcTestHint')}</p><button class="secondary" type="button" disabled={testing||saving} aria-busy={testing} onclick={()=>void testProvider()}>{tr('oidcTest')}</button></div>{#if testNotice}<p role="status">{testNotice}</p>{/if}{#if testError}<p role="alert">{testError}</p>{/if}

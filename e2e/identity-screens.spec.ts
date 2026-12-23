@@ -498,7 +498,7 @@ test("S3.6 S3.12: viewer's own tokens, one-time reveal, dismiss, pagehide and sa
   expect(deletes).toBe(1);
   expect(f.safety).toEqual({ unsafeURL: false, unexpected: 0 });
 });
-test("S3.10 S3.11: OIDC-only step-up, bounded partial settings, write-only secret and honest metadata test", async ({
+test("S3.10 S3.11 BUG-37: OIDC-only step-up, bounded partial settings, write-only secret and honest metadata test", async ({
   page,
 }) => {
   let cur = { ...policies };
@@ -506,9 +506,11 @@ test("S3.10 S3.11: OIDC-only step-up, bounded partial settings, write-only secre
   let patches: Record<string, unknown>[] = [];
   const writes: {
     hasSecret: boolean;
+    isExpectedReplacement: boolean;
     writesReadonly: boolean;
     groups: unknown;
   }[] = [];
+  const pendingSaves = [latch(), latch()];
   let tests = 0;
   let rejectNextSave = false;
   const f = await stub(page, {
@@ -528,11 +530,14 @@ test("S3.10 S3.11: OIDC-only step-up, bounded partial settings, write-only secre
           const v = r.request().postDataJSON();
           writes.push({
             hasSecret: Object.hasOwn(v, "client_secret"),
+            isExpectedReplacement: v.client_secret === "fixture-only",
             writesReadonly:
               Object.hasOwn(v, "verified") ||
               Object.hasOwn(v, "has_client_secret"),
             groups: v.group_roles,
           });
+          const pending = pendingSaves[writes.length - 1];
+          if (pending) await pending.wait;
           if (rejectNextSave) {
             rejectNextSave = false;
             await r.fulfill({
@@ -589,16 +594,29 @@ test("S3.10 S3.11: OIDC-only step-up, bounded partial settings, write-only secre
   await issuer.getByLabel("Идентификатор клиента").fill("other-demo");
   await issuer.getByRole("button", { name: "Сохранить OIDC" }).click();
   await expect.poll(() => writes.length).toBe(1);
-  expect(writes[0]).toEqual({
-    hasSecret: false,
-    writesReadonly: false,
-    groups: { "Ops Team": "operator" },
-  });
+  try {
+    expect(writes[0]).toEqual({
+      hasSecret: false,
+      isExpectedReplacement: false,
+      writesReadonly: false,
+      groups: { "Ops Team": "operator" },
+    });
+    await expect(secret).toBeDisabled();
+    await expect(issuer.getByLabel("Идентификатор клиента")).toBeDisabled();
+  } finally {
+    pendingSaves[0].release();
+  }
   await secret.fill("fixture-only");
   await issuer.getByRole("button", { name: "Сохранить OIDC" }).click();
   await expect.poll(() => writes.length).toBe(2);
-  expect(writes[1].hasSecret).toBe(true);
-  await expect(secret).toHaveValue("");
+  try {
+    expect(writes[1].hasSecret).toBe(true);
+    expect(writes[1].isExpectedReplacement).toBe(true);
+    await expect(secret).toBeDisabled();
+    await expect(secret).toHaveValue("");
+  } finally {
+    pendingSaves[1].release();
+  }
   await issuer
     .getByRole("button", { name: "Проверить сохранённые настройки" })
     .click();
