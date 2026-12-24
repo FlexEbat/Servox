@@ -108,6 +108,22 @@ func markKnownHostKeyTarget(ctx context.Context, id int64, intentCommitted bool)
 	}
 }
 
+// The protected service-key dispatcher calls this only after a fully
+// authorized SELECT of an already committed card. GET remains unaudited on
+// success; the fixed read action identifies a known failed GET.
+func markKnownServiceKeyTarget(ctx context.Context, id int64, op string) {
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok {
+		v.record.EntityType = "server"
+		v.record.EntityID = id
+		v.record.ServerID = id
+		action := strings.TrimPrefix(op, "servers.service-key.")
+		if action == "get" {
+			action = "read"
+		}
+		v.record.Action = "server.service_key_" + action
+	}
+}
+
 // Mark only after the transaction containing both the state change and its
 // terminal event has committed. The middleware must not append it twice.
 func markTerminalAuditCommitted(ctx context.Context) {

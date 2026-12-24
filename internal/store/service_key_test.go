@@ -503,3 +503,74 @@ func TestInventoryServiceKeyDefensiveReadAndTimestamp(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestInventoryServiceKeyCorruptSameLengthPublicIsReadOnly(t *testing.T) {
+	t.Run("BUG-52: malformed local wire/date cannot become an editable target", func(t *testing.T) {
+		db := newStore(t)
+		key := fixtureKey(t)
+		now := time.Unix(100, 0).UTC()
+		e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+			card := pinnedKeyCard(t, tx, "Local corrupt draft", now)
+			draft, e := tx.IssueServiceKeyDraft(card.ID, card.EndpointRevision, card.Name, key, now)
+			if e != nil {
+				return e
+			}
+			row, e := tx.InventoryHostKeyTarget(card.ID)
+			if e != nil {
+				return e
+			}
+			var valid int
+			for _, args := range [][]any{{nil, draft.CreatedAt}, {draft.PublicKey, nil}, {[]byte(draft.PublicKey), draft.CreatedAt}} {
+				if e = tx.db.QueryRowContext(tx.ctx, "SELECT servox_service_key_public_valid(?,?)", args...).Scan(&valid); e != nil || valid != 0 {
+					t.Fatal("nontext public metadata accepted", e)
+				}
+			}
+			for _, mode := range []string{"same-length wire", "invalid date", "noncanonical date"} {
+				if mode == "same-length wire" {
+					// Canonical width and prefix with a deliberately incorrect wire header.
+					if e = tx.exec("UPDATE server_credential SET public_key=? WHERE server_id=?", serviceKeyPrefix+strings.Repeat("A", 68), card.ID); e != nil {
+						return e
+					}
+				} else {
+					created := "invalid"
+					if mode == "noncanonical date" {
+						created = now.Format(time.RFC3339)
+					}
+					if e = tx.exec("UPDATE server_credential SET created_at=? WHERE server_id=?", created, card.ID); e != nil {
+						return e
+					}
+				}
+				// The narrower projection uses the same canonical check even if a stale
+				// already-read target reaches it defensively.
+				if _, e = tx.serviceKeyProjection(card.ID, row); !errors.Is(e, ErrInventoryConflict) {
+					t.Fatal("invalid draft projected directly")
+				}
+				got, e := tx.InventoryServer(card.ID)
+				if e != nil || got.InventoryOnly {
+					t.Fatal("corrupt draft listed as editable")
+				}
+				detail, e := tx.InventoryDetail(card.ID)
+				if e != nil || detail.InventoryOnly || detail.EndpointRevision != "" || detail.HostKey != (HostKeyPin{}) {
+					t.Fatal("corrupt draft projected as trusted")
+				}
+				list, _, e := tx.InventoryServers(InventoryFilter{}, Page{Limit: 20})
+				if e != nil || len(list) != 1 || list[0].InventoryOnly {
+					t.Fatal("corrupt card list editable")
+				}
+				if target, e := tx.InventoryHostKeyTarget(card.ID); !errors.Is(e, ErrInventoryConflict) || target != (HostKeyTarget{}) {
+					t.Fatal("corrupt credential permitted inspection")
+				}
+				if _, e = tx.ServiceKeyDraft(card.ID); !errors.Is(e, ErrInventoryConflict) {
+					t.Fatal("corrupt credential projected")
+				}
+				if e = tx.exec("UPDATE server_credential SET public_key=?, created_at=? WHERE server_id=?", draft.PublicKey, draft.CreatedAt, card.ID); e != nil {
+					return e
+				}
+			}
+			return nil
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+	})
+}

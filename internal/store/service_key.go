@@ -4,7 +4,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql/driver"
 	"encoding/base64"
+	"modernc.org/sqlite"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +43,30 @@ func serviceKeyFingerprint(public string) (string, bool) {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), true
 }
 
+// A single canonical public metadata validator is shared by the SQL catalog
+// classification and the detail projection. It only receives public fields.
+func serviceKeyPublicMetadata(public, created string) (string, bool) {
+	fp, ok := serviceKeyFingerprint(public)
+	if at, e := time.Parse(time.RFC3339Nano, created); !ok || e != nil || stamp(at) != created {
+		return "", false
+	}
+	return fp, true
+}
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("servox_service_key_public_valid", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		public, publicOK := args[0].(string)
+		created, dateOK := args[1].(string)
+		if !publicOK || !dateOK {
+			return int64(0), nil
+		}
+		if _, ok := serviceKeyPublicMetadata(public, created); !ok {
+			return int64(0), nil
+		}
+		return int64(1), nil
+	})
+}
+
 func (t *AuthTx) serviceKeyProjection(id int64, row HostKeyTarget) (ServiceKeyDraft, error) {
 	if row.Pin.Fingerprint == "" {
 		return ServiceKeyDraft{}, ErrInventoryConflict
@@ -52,8 +78,8 @@ func (t *AuthTx) serviceKeyProjection(id int64, row HostKeyTarget) (ServiceKeyDr
 	if e := t.db.QueryRowContext(t.ctx, "SELECT public_key,created_at FROM server_credential WHERE server_id=?", id).Scan(&out.PublicKey, &out.CreatedAt); e != nil {
 		return ServiceKeyDraft{}, e
 	}
-	fp, ok := serviceKeyFingerprint(out.PublicKey)
-	if _, e := time.Parse(time.RFC3339Nano, out.CreatedAt); !ok || e != nil {
+	fp, ok := serviceKeyPublicMetadata(out.PublicKey, out.CreatedAt)
+	if !ok {
 		return ServiceKeyDraft{}, ErrInventoryConflict
 	}
 	out.State = "local_only"

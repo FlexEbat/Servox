@@ -54,7 +54,7 @@ const localInventoryRow = `(EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.c
   AND NOT EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id))
  OR (s.host_key_fingerprint<>'' AND EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id AND m.value='local-v1')
   AND EXISTS(SELECT 1 FROM server_credential c WHERE c.server_id=s.id AND c.rotate_after='' AND c.prev_public_key=''
-    AND length(c.public_key)=80 AND substr(c.public_key,1,12)='ssh-ed25519 ' AND length(c.private_key_enc)=99 AND substr(c.private_key_enc,1,3)='v1:' AND substr(c.private_key_enc,4) NOT GLOB '*[^A-Za-z0-9+/]*' AND c.created_at<>'')))
+    AND servox_service_key_public_valid(c.public_key,c.created_at)=1 AND length(c.private_key_enc)=99 AND substr(c.private_key_enc,1,3)='v1:' AND substr(c.private_key_enc,4) NOT GLOB '*[^A-Za-z0-9+/]*')))
  AND NOT EXISTS(SELECT 1 FROM server b WHERE b.jump_server_id=s.id)
  AND NOT EXISTS(SELECT 1 FROM host_check h WHERE h.server_id=s.id)
  AND NOT EXISTS(SELECT 1 FROM docker_state d WHERE d.server_id=s.id)
@@ -165,6 +165,14 @@ func (t *AuthTx) InventoryHostKeyTarget(id int64) (HostKeyTarget, error) {
 	}
 	v.Revision = endpointRevision(id, v.Name, v.Host, v.Port, created, v.UpdatedAt, v.Pin)
 	return v, nil
+}
+
+// InventoryCardExists resolves an already committed numeric card for an
+// authorized failure audit, without projecting any card or credential fields.
+func (t *AuthTx) InventoryCardExists(id int64) (bool, error) {
+	var exists bool
+	e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server WHERE id=?)", id).Scan(&exists)
+	return exists, e
 }
 
 func (t *AuthTx) InventoryServer(id int64) (InventoryServer, error) {

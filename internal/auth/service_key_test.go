@@ -128,3 +128,23 @@ func TestInventoryServiceKeyUnknownOperationRefused(t *testing.T) {
 		return nil
 	})
 }
+
+func TestInventoryServiceKeyKnownTargetReadFailure(t *testing.T) {
+	l := fixture(t)
+	_, session := elevated(l)
+	if e := l.fault("read-service-key-card"); e != nil {
+		t.Fatal(e)
+	}
+	ctx := AuditContext(t.Context(), "server.service_key_issue", "", "")
+	_, e := l.Protected(ctx, session, "servers.service-key.issue", func() (Input, error) { return Input{ID: "1"}, nil })
+	if e == nil || MapError(e).Status != 500 {
+		t.Fatal("failed committed card lookup allowed")
+	}
+	if e = l.FailedAudit(ctx, 500); e != nil {
+		t.Fatal(e)
+	}
+	items, n, e := l.db.ListAudit(t.Context(), audit.Filter{Action: "server.service_key_issue"}, store.Page{Limit: 10})
+	if e != nil || n != 1 || items[0].ServerID != 0 || items[0].EntityID != 0 {
+		t.Fatal("failed lookup speculatively bound card")
+	}
+}

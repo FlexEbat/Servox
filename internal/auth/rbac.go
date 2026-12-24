@@ -124,6 +124,17 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 	}
 	in, inputErr := input()
 	e := s.authorized(ctx, raw, op, func(t *store.AuthTx, a access) error {
+		if serviceKeyOp(op) {
+			if id, ok := validate.ParseID(in.ID); ok {
+				exists, e := t.InventoryCardExists(id)
+				if e != nil {
+					return e
+				}
+				if exists {
+					markKnownServiceKeyTarget(ctx, id, op)
+				}
+			}
+		}
 		if inputErr != nil {
 			return inputErr
 		}
