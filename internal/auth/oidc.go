@@ -291,7 +291,7 @@ func (s *Service) FinishOIDC(ctx context.Context, c Client, cookie, state, code 
 		if !st.Config.Enabled || st.Generation != v.Generation {
 			return deny(401, "invalid_credentials")
 		}
-		ok, e := t.ConsumeFlow(digest(v.State), s.now().Unix())
+		ok, e := t.ClaimFlow(digest(v.State), s.now().Unix())
 		if e == nil && !ok {
 			return deny(401, "invalid_credentials")
 		}

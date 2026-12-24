@@ -9,7 +9,7 @@ import (
 )
 
 func TestS3_9IdentityCompletionIsAtomicAcrossProviderChangesAndStorageErrors(t *testing.T) {
-	for _, mode := range []string{"malformed-config", "changed-config", "bad-oidc-user", "bad-local-user", "create-user", "save-login", "issue-session", "save-provider", "bad-policy", "unmapped-new", "closed-provisioning", "disabled", "different-user", "invalid-display", "bad-session", "expired-session", "elevate-session", "retire-session", "last-admin", "last-admin-again", "last-admin-write", "purge-pre", "issue-pre", "untrusted-step"} {
+	for _, mode := range []string{"malformed-config", "changed-config", "bad-oidc-user", "bad-local-user", "create-user", "save-login", "issue-session", "save-provider", "bad-policy", "unmapped-new", "closed-provisioning", "disabled", "different-user", "invalid-display", "bad-session", "expired-session", "elevate-session", "retire-session", "last-admin", "last-admin-again", "last-admin-write", "purge-pre", "issue-pre", "untrusted-step", "finish-claimed-flow"} {
 		t.Run(mode, func(t *testing.T) {
 			l := fixture(t)
 			_, admin := elevated(l)
@@ -93,7 +93,8 @@ func TestS3_9IdentityCompletionIsAtomicAcrossProviderChangesAndStorageErrors(t *
 				native = false
 				code = "forbidden"
 			case "expired-session":
-				l.clock.Advance(2 * time.Hour)
+				// Expire the original session, not the ten-minute callback claim.
+				l.tx(func(tx *store.AuthTx) error { return tx.TouchSession(v.Session, l.now().Add(-2*time.Hour)) })
 				native = false
 				code = "unauthenticated"
 			case "untrusted-step":

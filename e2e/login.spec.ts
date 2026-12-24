@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { code } from "./otp";
+import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -280,5 +281,87 @@ test("S2.13 BUG-31: overview and direct sign-in keep live account navigation", a
     ).toHaveCount(0);
   } finally {
     await s.stop();
+  }
+});
+
+test("owner can make enrollment optional without disabling existing factors", async ({
+  page,
+}) => {
+  const srv = await startServer({}, true);
+  const api = srv.origin + "/api/v1/";
+  const request = page.context().request;
+  const headers = { Origin: srv.origin, "X-Servox-Request": "1" };
+  const post = (path: string, data: Record<string, string>) =>
+    request.post(api + path, { headers, data });
+  const account = {
+    username: "enrollmentowner",
+    password: randomBytes(24).toString("base64url"),
+  };
+  try {
+    expect(
+      (await post("setup", { ...account, token: srv.setupToken })).status(),
+    ).toBe(201);
+    expect(
+      (await (await post("auth/login", account)).json()).needs_enrollment,
+    ).toBe(true);
+    expect((await request.get(api + "servers")).status()).toBe(403);
+    const binary = fileURLToPath(new URL("../bin/servox-e2e", import.meta.url));
+    await promisify(execFile)(binary, ["admin", "mfa-enrollment", "optional"], {
+      env: {
+        PATH: process.env.PATH,
+        SERVOX_DATA_DIR: srv.dataDir,
+        SERVOX_MASTER_KEY_FILE: srv.keyFile,
+      },
+    });
+    expect((await request.get(api + "auth/me")).status()).toBe(401);
+    await page.goto(srv.origin + "/servers");
+    await field(page, "Имя пользователя", account.username);
+    await field(page, "Пароль", account.password);
+    await button(page, "Войти");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "Каталог серверов",
+    );
+    expect((await request.get(api + "servers")).status()).toBe(200);
+    expect(
+      (
+        await request.patch(api + "settings", {
+          headers,
+          data: { "auth.require_2fa": true },
+        })
+      ).status(),
+    ).toBe(403);
+    await page.goto(srv.origin + "/profile");
+    await page.getByRole("button", { name: "Настроить второй фактор" }).click();
+    await expect(
+      page.getByRole("button", { name: "Получить ключ" }),
+    ).toBeVisible();
+    const enrolled = await (await post("me/totp/setup", {})).json();
+    const activated = await post("me/totp/enable", {
+      code: code(enrolled.manual_key),
+    });
+    expect(activated.status()).toBe(200);
+    const codes = (await activated.json()).recovery_codes;
+    expect(
+      (
+        await post("auth/step-up", {
+          password: account.password,
+          code: codes[0],
+        })
+      ).status(),
+    ).toBe(200);
+    await page.goto(srv.origin + "/settings");
+    await page
+      .getByRole("checkbox", { name: "Требовать второй фактор" })
+      .check();
+    await page.getByRole("button", { name: "Сохранить политики" }).click();
+    await expect(page).toHaveURL(/\/login\?next=%2Fsettings$/);
+    expect((await request.get(api + "auth/me")).status()).toBe(401);
+    const next = await (await post("auth/login", account)).json();
+    expect(next.needs_totp).toBe(true);
+    expect((await request.get(api + "servers")).status()).toBe(401);
+    expect((await post("auth/totp", { code: codes[1] })).status()).toBe(200);
+    expect((await request.get(api + "servers")).status()).toBe(200);
+  } finally {
+    await srv.stop();
   }
 });

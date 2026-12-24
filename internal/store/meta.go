@@ -34,11 +34,19 @@ const opaqueOIDC = `SELECT 1 FROM setting AS s,json_tree(s.value) AS j WHERE s.k
 // ManagedOpen holds a shared directory lock for serving, and an exclusive one
 // for offline rekey. An old-key process cannot resume writes after rotation.
 func ManagedOpen(dir string, rotate bool) (*Store, error) {
+	return managedOpen(dir, rotate, rotate)
+}
+
+// OpenExisting shares the service lock but never creates a missing data directory
+// or database. Owner policy changes must target a previously initialized installation.
+func OpenExisting(dir string) (*Store, error) { return managedOpen(dir, false, true) }
+
+func managedOpen(dir string, rotate, existing bool) (*Store, error) {
 	abs, e := filepath.Abs(dir)
 	if e != nil {
 		return nil, e
 	}
-	if !rotate {
+	if !existing {
 		if e = os.MkdirAll(abs, 0700); e != nil {
 			return nil, e
 		}
@@ -54,17 +62,25 @@ func ManagedOpen(dir string, rotate bool) (*Store, error) {
 		return failed(e)
 	}
 	lock := unix.LOCK_SH
-	if rotate {
-		info, e := os.Lstat(filepath.Join(anchor, "main.db"))
-		if e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return failed(errors.New("rekey requires an existing main.db"))
+	if existing {
+		names := []string{"main.db"}
+		if !rotate {
+			names = append(names, "metrics.db")
 		}
+		for _, name := range names {
+			info, e := os.Lstat(filepath.Join(anchor, name))
+			if e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+				return failed(errors.New("existing " + name + " is required"))
+			}
+		}
+	}
+	if rotate {
 		lock = unix.LOCK_EX
 	}
 	if e = unix.Flock(int(f.Fd()), lock|unix.LOCK_NB); e != nil {
 		return failed(errors.New("data directory in use; stop Servox before rotating the master key"))
 	} // #nosec G115 -- Linux file descriptors fit in int.
-	if e = s.openDatabases(anchor); e != nil {
+	if e = s.openDatabases(anchor, existing && !rotate); e != nil {
 		return failed(e)
 	}
 	return s, nil
@@ -101,6 +117,25 @@ const sealedRows = `SELECT 'user.totp_secret_enc' AS purpose,id,totp_secret_enc 
  UNION ALL SELECT 'ansible_project.vault_password_enc',id,vault_password_enc FROM ansible_project WHERE vault_password_enc<>''
  UNION ALL SELECT 'oidc.client_secret_enc',0,json_extract(s.value,'$.client_secret_enc') FROM setting AS s WHERE s.key='oidc' AND (` + knownOIDCRoot + `) AND json_type(s.value,'$.client_secret_enc')='text' AND json_extract(s.value,'$.client_secret_enc')<>''
  UNION ALL SELECT 'meta.recovery_hmac',0,value FROM meta WHERE key='recovery_hmac'`
+
+// VerifyKey authenticates the established key without initializing a missing
+// check value. The held shared lock excludes an offline rotation.
+func (s *Store) VerifyKey(ctx context.Context, key KeyCheck) error {
+	if _, e := s.checkedDir(); e != nil {
+		return e
+	}
+	v, found, e := s.GetMeta(ctx, "master_key_check")
+	if e != nil {
+		return e
+	}
+	if !found {
+		return ErrWrongKey
+	}
+	if _, ok := key.ReadCheck(v); !ok {
+		return ErrWrongKey
+	}
+	return nil
+}
 
 func (s *Store) CheckKey(ctx context.Context, key KeyCheck) error {
 	if _, err := s.checkedDir(); err != nil {

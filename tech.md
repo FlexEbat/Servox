@@ -1,12 +1,14 @@
 # tech.md: Servox project specification
 
-**Version: v6** (2026-12-24)
+**Version: v7** (2026-12-24)
 
 **Based on template: t1**
 
 **Localization: deferred**
 
 Changelog:
+
+- v7: local owners can choose optional or required second-factor enrollment. Changing the policy signs out interactive sessions without clearing existing factors or recovery codes.
 
 - v6: atomic audited DNS observations and credential-specific ingress bounds; rejected or oversized credential requests do not enter the generic chunked pre-read.
 
@@ -846,6 +848,7 @@ Requirements for all primitives (section 19):
 | `keygen --out <path>`                      | path                                  | creates a 0600 file, prints the key fingerprint              | 1: the file exists or no permission                                       |
 | `rekey --new-key-file <path>`              | path to the new key                   | re-encrypts all secrets in a transaction with a backup       | 1: wrong old key, failure                                                 |
 | `admin create\|reset-password\|unlock\|disable-2fa\|enable-local-login <username>` | name | changes the user, writes audit                         | 1: user not found                                                         |
+| `admin mfa-enrollment optional\|required` | owner of initialized private storage and matching master key | applies and audits the enrollment policy without printing credentials | 1: unavailable storage, key, administrator or audit; 2: invalid mode |
 | `backup --out <path> [--keep N] [--with-metrics]` | path                           | a consistent copy with an integrity check                    | 1: exists, empty, corrupted                                               |
 | `audit verify`                             |                                       | number of verified records, the first broken one             | 1: the chain is broken                                                    |
 | `healthcheck`                              | address from `SERVOX_LISTEN`          | 0 if `/readyz` answers 200 (for the image `HEALTHCHECK`)     | 1: not ready                                                              |
@@ -918,6 +921,18 @@ Rules that apply in any project:
 - Every mutating session request carries the header `X-Servox-Request: 1` (section 18). Requests with a `Bearer` token do not need it.
 - The return address after login (`next`) goes through `safeRedirect` (section 18).
 - Lists: the sort order is fixed in the slice, `limit` from 1 to 200 (50 by default), the response is `{items, total}`.
+
+### Choose whether enrollment is required
+
+After initial setup, an operator running as the service account can use the installation's existing `SERVOX_DATA_DIR` and master-key credential to change enrollment locally. For example, with the same environment as the service:
+
+```sh
+servox admin mfa-enrollment optional
+```
+
+Sign in again. An unenrolled local user may now browse the panel with their password and existing role. To opt in, open the profile and select the two-factor enrollment action. A user who has already enrolled still needs their authenticator or a recovery code. Forced password changes and step-up requirements for sensitive operations do not change; an unenrolled local user must first enroll to perform those operations. OIDC continues to follow the configured identity-provider trust policy.
+
+Run `servox admin mfa-enrollment required` to restore mandatory enrollment, the default for a fresh installation. The existing security settings page is an alternative for an administrator with recent step-up. A real change in either direction revokes all interactive sessions and pending local and OIDC sign-ins in the same transaction as the policy and its audit event. A repeat of the current selection does not sign anyone out. Neither command resets a password, enrolled factor, recovery code, API token, or lockout. The CLI writes a system/CLI audit event naming the requested mode. No service restart or direct database changes are needed.
 
 ### Audit, API tokens, and single sign-on
 

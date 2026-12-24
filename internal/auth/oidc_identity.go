@@ -71,6 +71,13 @@ func (s *Service) finishIdentity(ctx context.Context, c Client, st oidcState, v 
 		if !current.Config.Enabled || current.Generation != v.Generation {
 			return deny(409, "conflict_state")
 		}
+		claimed, e := t.ConsumeFlow("claimed."+digest(v.State), now.Unix())
+		if e != nil {
+			return e
+		}
+		if !claimed {
+			return deny(401, "invalid_credentials")
+		}
 		u, found, e := t.UserByOIDC(id.Issuer, id.Subject)
 		if e != nil {
 			return e

@@ -35,8 +35,15 @@ func openFile(path string) (*sql.DB, error) {
 	if e := prepareDatabaseFile(directory, name); e != nil {
 		return nil, e
 	}
+	return connectFile(path)
+}
+
+// Both normal startup and owner maintenance have already established the
+// database files. Do not silently recreate one lost before SQLite's lazy open.
+func connectFile(path string) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: path}
 	q := u.Query()
+	q.Set("mode", "rw")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "busy_timeout(5000)")
 	u.RawQuery = q.Encode()
@@ -71,13 +78,17 @@ func prepareDatabaseFile(directory databaseDirectory, name string) error {
 }
 
 func Open(dataDir string) (*Store, error) { return ManagedOpen(dataDir, false) }
-func (s *Store) openDatabases(abs string) error {
+func (s *Store) openDatabases(abs string, currentOnly bool) error {
 	var e error
-	s.main, e = openFile(filepath.Join(abs, "main.db"))
+	open := openFile
+	if currentOnly {
+		open = connectFile
+	}
+	s.main, e = open(filepath.Join(abs, "main.db"))
 	if e != nil {
 		return e
 	}
-	s.metrics, e = openFile(filepath.Join(abs, "metrics.db"))
+	s.metrics, e = open(filepath.Join(abs, "metrics.db"))
 	if e != nil {
 		return errors.Join(e, s.main.Close())
 	}
@@ -85,10 +96,17 @@ func (s *Store) openDatabases(abs string) error {
 		name string
 		db   *sql.DB
 	}{{"main", s.main}, {"metrics", s.metrics}} {
-		if _, e := readVersion(entry.db); e != nil {
+		version, e := readVersion(entry.db)
+		if currentOnly && e == nil && version != supportedVersion {
+			e = errors.New("owner policy requires an initialized current schema")
+		}
+		if e != nil {
 			return errors.Join(fmt.Errorf("%s.db: %w", entry.name, e), s.main.Close(), s.metrics.Close())
 		}
 	}
+	if currentOnly {
+		return nil
+	} // Never initialize or migrate on a policy request.
 	for _, entry := range []struct {
 		name      string
 		db        *sql.DB

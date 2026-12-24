@@ -14,7 +14,7 @@ import (
 )
 
 func TestS3_11StorageErrorsCannotGrantTokensOrChangeSettings(t *testing.T) {
-	for _, op := range []string{"audit.append", "audit.verify", "audit.prune", "audit.list", "tokens.create", "tokens.list", "tokens.delete", "bearer.audit", "settings.get", "settings.patch", "settings.oidc.put", "settings.oidc.disable", "local-login", "local-user", "issuer.create", "issuer.revoke", "issuer.reserve", "login-methods", "disable-local", "oidc-browser", "oidc-bearer", "protect-issuer-admin", "local-create"} {
+	for _, op := range []string{"audit.append", "audit.verify", "audit.prune", "audit.list", "tokens.create", "tokens.list", "tokens.delete", "bearer.audit", "settings.get", "settings.patch", "settings.oidc.put", "settings.oidc.disable", "local-login", "local-user", "issuer.create", "issuer.revoke", "issuer.reserve", "login-methods", "disable-local", "oidc-browser", "oidc-bearer", "protect-issuer-admin", "local-create", "owner-enrollment", "panel-enrollment"} {
 		t.Run(op, func(t *testing.T) {
 			fault := errors.New("fixture statement refused")
 			run := func(t *testing.T, when int) (int, error) {
@@ -135,6 +135,10 @@ func TestS3_11StorageErrorsCannotGrantTokensOrChangeSettings(t *testing.T) {
 					_, e = svc.Protected(ev, session, op, action(cfg))
 				case "settings.oidc.disable":
 					_, e = svc.Protected(ev, session, "settings.oidc.put", action(makeInput(map[string]any{"enabled": false})))
+				case "owner-enrollment":
+					_, e = svc.LocalAdmin(ctx, "mfa-enrollment", "optional")
+				case "panel-enrollment":
+					_, e = svc.Protected(ev, session, "settings.patch", action(makeInput(map[string]any{"auth.require_2fa": false})))
 				case "local-create":
 					_, e = svc.LocalAdmin(auth.LocalAuditContext(ctx, "create"), "create", "additional")
 				case "local-login", "local-user":
