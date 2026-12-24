@@ -7,8 +7,8 @@ import (
 )
 
 func TestOwnerMFAEnrollmentRejectsUninitializedDatabases(t *testing.T) {
-	dir := t.TempDir()
-	if e := os.Chmod(dir, 0700); e != nil {
+	dir := filepath.Join(t.TempDir(), "state")
+	if e := os.Mkdir(dir, 0700); e != nil {
 		t.Fatal(e)
 	}
 	for _, name := range []string{"main.db", "metrics.db"} {

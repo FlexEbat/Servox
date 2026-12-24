@@ -159,7 +159,7 @@ func TestMFAEnrollmentOwnerCLI(t *testing.T) {
 	if err := db.VerifyKey(t.Context(), key); err == nil {
 		t.Fatal("directory permissions changed after open")
 	}
-	if e = os.Chmod(dir, 0700); e != nil {
+	if e = os.Chmod(dir, 0700); e != nil { // #nosec G302 -- Restore the disposable directory to the required private, owner-traversable mode.
 		t.Fatal(e)
 	}
 	if e = db.CheckKey(t.Context(), key); e != nil {
@@ -178,7 +178,7 @@ func TestMFAEnrollmentOwnerCLI(t *testing.T) {
 		t.Fatal(e)
 	} // #nosec G302 -- Synthetic fixture must be rejected when it is not private.
 	check(1, "admin", "mfa-enrollment", "optional")
-	if e = os.Chmod(dir, 0700); e != nil {
+	if e = os.Chmod(dir, 0700); e != nil { // #nosec G302 -- Restore the disposable directory to the required private, owner-traversable mode.
 		t.Fatal(e)
 	}
 	for _, mode := range []string{"required", "optional", "required"} {
