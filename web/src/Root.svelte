@@ -4,4 +4,4 @@
   import { routeID } from "./routes/inventory/model";
   const path = window.location.pathname;
 </script>
-{#if ['/','/setup','/login','/login/totp','/profile','/users','/audit','/tokens','/settings','/servers'].includes(path)||!!routeID(path)}<Panel {path}/>{:else}<AppShell/>{/if}
+{#if ['/','/setup','/login','/login/totp','/profile','/users','/audit','/tokens','/settings','/servers','/servers/new'].includes(path)||!!routeID(path)}<Panel {path}/>{:else}<AppShell/>{/if}

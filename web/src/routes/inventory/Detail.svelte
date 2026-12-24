@@ -10,6 +10,9 @@
   import RecordedFacts from "./RecordedFacts.svelte";
   import RecordedDeadline from "./RecordedDeadline.svelte";
   import KeyInspection from "./KeyInspection.svelte";
+  import VerifyAccess from "./VerifyAccess.svelte";
+  import RecordedTopology from "./RecordedTopology.svelte";
+  import type { TextKey } from "../../i18n/ru";
   import { detailCard, endpointRevision } from "./detail-data";
 
   import { api, APIError } from "../../lib/api";
@@ -39,6 +42,8 @@
     verifyHeading = $state<HTMLElement>(),
     forgetButton = $state<HTMLButtonElement>(),
     detailRegion = $state<HTMLElement>();
+  let staleReason = $state<"keyStale" | "pinProofChanged">("keyStale");
+  let accessIssue = $state<TextKey | null>(null);
   let activeTab = $state("overview"),
     maintenancePending = $state(false);
   let gen = 0,
@@ -54,12 +59,22 @@
       me.user.must_change_password === false &&
       (me.user.auth_source === "local" || me.user.auth_source === "oidc"),
   );
+  let mayVerify = $derived(
+    mayInspect &&
+      location.protocol === "https:" &&
+      window.isSecureContext &&
+      !!item?.host_key?.fingerprint &&
+      !!endpointRevision(item?.endpoint_revision),
+  );
   let tabs = $derived([
     { id: "overview", label: tr("overview"), disabled: maintenancePending },
     { id: "facts", label: tr("factsTab"), disabled: maintenancePending },
     { id: "maintenance", label: tr("maintTab") },
     ...(mayInspect
       ? [{ id: "key", label: tr("keyTab"), disabled: maintenancePending }]
+      : []),
+    ...(mayVerify
+      ? [{ id: "access", label: tr("accessTab"), disabled: maintenancePending }]
       : []),
   ]);
   let visibleTab = $derived(
@@ -87,6 +102,8 @@
       if (rev !== gen) return;
       if (!v || v.id !== id) throw Error();
       item = detailCard(v);
+      staleReason = "keyStale";
+      accessIssue = null;
       phase = "ready";
     } catch (e) {
       if (rev === gen) {
@@ -107,14 +124,29 @@
     await load();
     await focusCard();
   }
-  function invalidateEndpoint(serverID: string, shown: string) {
+  function invalidateEndpoint(
+    serverID: string,
+    shown: string,
+    reason: "keyStale" | "pinProofChanged" = "keyStale",
+  ) {
     if (
       item?.id !== serverID ||
       endpointRevision(item.endpoint_revision) !== shown
     )
       return;
-    item = { ...item, endpoint_revision: "" };
+    item = { ...item, endpoint_revision: "", host_key: undefined };
+    staleReason = reason;
     void focusCard();
+  }
+  function invalidateAccess(serverID: string, shown: string, reason: TextKey) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown
+    )
+      return;
+    accessIssue = reason;
+    activeTab = "overview";
+    invalidateEndpoint(serverID, shown);
   }
   async function loadGroups() {
     const rev = ++gGen;
@@ -215,8 +247,8 @@
 {:else}
   {const card = $derived(item)}
   <div class="catalog-card-heading">
-    <h2>{card.name}</h2><p class="inventory-state">{statusText(card.status)}</p>
-    <p>{tr(card.status==='offline'?'invOfflineHint':'invStatusHint')}</p>
+    <h2>{card.name}</h2><p class="inventory-state">{statusText(card.status,!card.inventory_only)}</p>
+    <p>{tr(card.status==='host_key_mismatch'?'invMismatchHint':card.status==='offline'?'invOfflineHint':card.inventory_only?'invStatusHint':'invStoredHint')}</p>
     {#if card.inventory_only!==true}<p>{tr('invReadonly')}</p>{/if}
   </div>
   <div class="catalog-tabs"><Tabs label={tr('cardSections')} items={tabs} active={visibleTab} onchange={selectTab}>
@@ -227,17 +259,18 @@
           <div><dt>{tr('invGroup')}</dt><dd>{groupName(card.group_id,groups)}</dd></div><div><dt>{tr('invCountry')}</dt><dd>{card.country||tr('invNoCountry')}</dd></div>
           <div><dt>{tr('invTags')}</dt><dd>{card.tags.join(', ')||tr('invNoTags')}</dd></div><div class="identity-wide"><dt>{tr('invDescription')}</dt><dd>{card.description||tr('notProvided')}</dd></div></dl>
           {#if gPhase==='failed'}<p role="alert">{tr('invRefsFailed')}</p><button class="secondary" onclick={()=>void loadGroups()}>{tr('invRefRetry')}</button>{:else if gPhase==='loading'}<p role="status">{tr('invGroupLoad')}</p>{/if}
-          {#if admin}<button type="button" class="secondary" disabled={gPhase!=='ready'} onclick={()=>{edit=true;notice=''}}>{tr('invEdit')}</button>{/if}{#if notice}<p role="status">{notice}</p>{/if}
+          {#if admin}{#if accessIssue}<p role="alert">{tr(accessIssue)}</p>{/if}{#if !card.host_key}<p>{tr('pinLockUnknown')}</p><button type="button" class="secondary" onclick={()=>void refreshCard()}>{tr('keyRefreshCard')}</button>{/if}<button type="button" class="secondary" disabled={gPhase!=='ready'} onclick={()=>{edit=true;notice=''}}>{tr('invEdit')}</button>{/if}{#if notice}<p role="status">{notice}</p>{/if}
         </Card>
         {#if admin}<Card title={tr('invForgetArea')}><p>{tr('invForgetHelp')}</p><button type="button" class="danger-outline" bind:this={forgetButton} onclick={()=>void startForget()}>{tr('invForget')}</button>
           {#if step}<p tabindex="-1" bind:this={verifyHeading}>{tr('invVerifyFirst')}</p>{#if failure}<p role="alert">{failure}</p>{/if}<ConfirmStep {me} onconfirmed={confirmed}/>{/if}</Card>
           <CardEditor open={edit} item={card} {groups} oncancel={()=>edit=false} onsave={edited}/>
           {#if !step}<ConfirmDialog open={remove} title={tr('invForget')} description={tr('invForgetHelp')} phrase={card.name} inputLabel={tr('invForgetPhrase')} confirmLabel={tr('invForget')} cancelLabel={tr('cancel')} {busy} failure={failure} oncancel={()=>remove=false} onconfirm={()=>void forget()}/>{/if}
         {/if}</div>
-      {:else if section==='facts'}<RecordedFacts value={card.recorded_facts}/>
+      {:else if section==='facts'}<div class="identity-stack"><RecordedFacts value={card.recorded_facts}/><RecordedTopology value={card.jump_topology}/></div>
       {:else if section==='maintenance'}<div class="identity-stack"><RecordedDeadline until={card.maintenance_until} locale={me.user.locale} zone={me.user.timezone} readOnly={!operator}/>
           {#if operator}<Maintenance item={card} changed={snapshot} onbusy={v=>maintenancePending=v}/>{/if}</div>
-      {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard}/>{/key}
+      {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard} {staleReason}/>{/key}
+      {:else if section==='access'&&mayVerify}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<VerifyAccess item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateAccess}/>{/key}
       {/if}
     {/snippet}
   </Tabs></div>

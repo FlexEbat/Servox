@@ -38,4 +38,4 @@
 <td><span class="mobile-label" aria-hidden="true">{tr('invGroup')}</span>{groupName(item.group_id,groups)}</td>
 <td><span class="mobile-label" aria-hidden="true">{tr('invCountry')}</span>{item.country||tr('invNoCountry')}</td>
 <td><span class="mobile-label" aria-hidden="true">{tr('invTags')}</span><span>{item.tags.join(', ')||tr('invNoTags')}</span></td>
-<td><span class="mobile-label" aria-hidden="true">{tr('invStatus')}</span><span class="inventory-state">{statusText(item.status)}</span></td></tr>{/each}</tbody></table></div>
+<td><span class="mobile-label" aria-hidden="true">{tr('invStatus')}</span><span class="inventory-state">{statusText(item.status,!item.inventory_only)}</span></td></tr>{/each}</tbody></table></div>

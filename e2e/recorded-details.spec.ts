@@ -15,6 +15,12 @@ const facts = {
   kernel: "6.1.0-21-amd64",
   arch: "x86_64",
 };
+const emptyPin = { fingerprint: "", key_type: "", pinned_at: "" };
+const olderPin = {
+  fingerprint: "SHA256:" + "B".repeat(42) + "A",
+  key_type: "ssh-ed25519",
+  pinned_at: "2026-01-01T00:00:00Z",
+};
 type KeyReply = (r: Route) => Promise<void>;
 async function stub(
   page: Page,
@@ -25,9 +31,14 @@ async function stub(
     facts?: unknown;
     archive?: boolean;
     authFailure?: boolean;
+    hostKey?: unknown;
+    secure?: boolean;
+    topology?: unknown;
+    recordedStatus?: string;
   } = {},
 ) {
-  const root = fixtureEnv("PW_SERVOX_MAIN");
+  const localRoot = fixtureEnv("PW_SERVOX_MAIN");
+  const root = opts.secure ? "https://panel.example.invalid" : localRoot;
   const state = {
     foreign: 0,
     unexpected: 0,
@@ -35,6 +46,11 @@ async function stub(
     steps: 0,
     fresh: !!opts.fresh,
     authFails: !!opts.authFailure,
+    hostKey: (opts.hostKey ?? emptyPin) as unknown,
+    accepts: [] as { body: unknown; noBearer: boolean }[],
+    acceptReply: null as KeyReply | null,
+    verifications: [] as { body: unknown; noBearer: boolean }[],
+    verifyReply: null as KeyReply | null,
     endpointRevision: firstRevision as unknown,
     port: 2207,
     successfulObservations: 0,
@@ -66,6 +82,14 @@ async function stub(
     if (new URL(r.request().url()).origin !== root) {
       state.foreign++;
       await r.abort();
+    } else if (opts.secure) {
+      // Fulfill a virtual HTTPS origin exclusively from the existing local SPA fixture; never visit or resolve the synthetic host.
+      const u = new URL(r.request().url()),
+        response = await r.fetch({
+          url: localRoot + u.pathname + u.search,
+          maxRedirects: 0,
+        });
+      await r.fulfill({ response });
     } else await r.continue();
   });
   await page.route(root + "/api/v1/**", async (r) => {
@@ -112,6 +136,11 @@ async function stub(
           ...base,
           id: path.slice(9),
           port: state.port,
+          host_key: opts.archive ? emptyPin : state.hostKey,
+          status: opts.recordedStatus ?? base.status,
+          ...(opts.topology !== undefined
+            ? { jump_topology: opts.topology }
+            : {}),
           endpoint_revision: opts.archive ? "" : state.endpointRevision,
           ...(opts.facts !== undefined ? { recorded_facts: opts.facts } : {}),
           last_error: "PRIVATE-DIAGNOSTIC",
@@ -121,6 +150,23 @@ async function stub(
     if (path === "/servers/41/maintenance" && m === "PUT") {
       base.maintenance_until = req.postDataJSON().until;
       return r.fulfill({ json: { ...base, id: "41" } });
+    }
+    if (path === "/servers/41/verify-access" && m === "POST") {
+      state.verifications.push({
+        body: req.postDataJSON(),
+        noBearer: !req.headers().authorization,
+      });
+      if (state.verifyReply) return state.verifyReply(r);
+      return r.fulfill({ json: { verified: true } });
+    }
+    if (path === "/servers/41/hostkey/accept" && m === "POST") {
+      const body = req.postDataJSON();
+      state.accepts.push({ body, noBearer: !req.headers().authorization });
+      if (state.acceptReply) return state.acceptReply(r);
+      const old = state.hostKey;
+      state.hostKey = { ...key, pinned_at: "2026-02-01T00:00:00Z" };
+      state.endpointRevision = nextRevision;
+      return r.fulfill({ json: { old, new: key } });
     }
     if (path === "/servers/hostkey-scan") {
       state.calls.push({
@@ -179,7 +225,9 @@ test("Recorded facts are historical, allowlisted and keyboard-readable; viewer m
   ).toHaveCount(0);
   await page.keyboard.press("Home");
   await expect(first).toBeFocused();
-  await expect(page.getByText("Доступность не проверялась")).toBeVisible();
+  await expect(
+    page.getByText("Сохранённая пометка: неизвестно", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText("PRIVATE-DIAGNOSTIC")).toHaveCount(0);
   expect(f.state.details).toBe(1);
   expect(f.state.calls).toEqual([]);
@@ -546,6 +594,462 @@ test("Missing or malformed endpoint revisions and narrow mutation replies requir
   expect(f.state.calls.map((c) => c.body)).toEqual([
     { server_id: "41", endpoint_revision: nextRevision },
   ]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("A local administrator accepts only an independently typed full fingerprint, then reloads stored trust without another inspection", async ({
+  page,
+}) => {
+  const f = await stub(page, { fresh: true });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  await expect(
+    page.getByText("Ключ не закреплён.", { exact: true }),
+  ).toBeVisible();
+  expect(f.state.accepts).toEqual([]);
+  await request(page).click();
+  await expect(page.getByText(fingerprint, { exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Закрепить ключ", exact: true })
+    .click();
+  const modal = page.getByRole("dialog", {
+    name: "Закрепить ключ",
+    exact: true,
+  });
+  await expect(modal.getByText(fingerprint, { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 780 });
+  await accessibility(page);
+  expect(await modal.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(
+    true,
+  );
+  const typed = modal.getByLabel("Ожидаемый отпечаток SHA256", { exact: true });
+  const confirm = modal.getByRole("button", {
+    name: "Подтвердить отпечаток",
+    exact: true,
+  });
+  await expect(typed).toHaveValue("");
+  await expect(confirm).toBeDisabled();
+  await typed.fill(fingerprint.slice(0, -1));
+  await expect(confirm).toBeDisabled();
+  await typed.fill(fingerprint + " ");
+  await expect(confirm).toBeDisabled();
+  expect(f.state.accepts).toEqual([]);
+  await typed.fill(fingerprint);
+  await page.keyboard.press("Escape");
+  await expect(modal).toBeHidden();
+  expect(f.state.accepts).toEqual([]);
+  await expect(
+    page.getByRole("button", { name: "Закрепить ключ", exact: true }),
+  ).toBeFocused();
+  await page
+    .getByRole("button", { name: "Закрепить ключ", exact: true })
+    .click();
+  await expect(typed).toHaveValue("");
+  await typed.fill(fingerprint);
+  await confirm.click();
+  await expect(modal).toBeHidden();
+  await expect(
+    page.getByText("Сохранённый ключ", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(fingerprint, { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Закрепить ключ", exact: true }),
+  ).toHaveCount(0);
+  expect(f.state.details).toBe(2);
+  expect(f.state.calls).toHaveLength(1);
+  expect(f.state.accepts).toEqual([
+    {
+      body: {
+        endpoint_revision: firstRevision,
+        fingerprint,
+        key_type: "ssh-ed25519",
+        previous_fingerprint: "",
+        previous_key_type: "",
+      },
+      noBearer: true,
+    },
+  ]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("An observed host-key mismatch never replaces the stored pin silently; a stale accept clears the proposal", async ({
+  page,
+}) => {
+  const f = await stub(page, { fresh: true, hostKey: olderPin });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  await expect(
+    page.getByText(olderPin.fingerprint, { exact: true }),
+  ).toBeVisible();
+  await request(page).click();
+  await expect(
+    page.getByText("Предложенный ключ отличается от сохранённого.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(f.state.accepts).toEqual([]);
+  const replace = page.getByRole("button", {
+    name: "Заменить ключ",
+    exact: true,
+  });
+  await replace.click();
+  const modal = page.getByRole("dialog", {
+    name: "Заменить ключ",
+    exact: true,
+  });
+  await expect(
+    modal.getByText(olderPin.fingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(modal.getByText(fingerprint, { exact: true })).toBeVisible();
+  await modal
+    .getByLabel("Ожидаемый отпечаток SHA256", { exact: true })
+    .fill(fingerprint);
+  f.state.acceptReply = (r) => f.fail(r, 409, "host_key_mismatch");
+  await modal
+    .getByRole("button", { name: "Подтвердить отпечаток", exact: true })
+    .click();
+  await expect(modal).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Обновить карточку", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(fingerprint, { exact: true })).toHaveCount(0);
+  await expect(replace).toHaveCount(0);
+  expect(f.state.accepts).toEqual([
+    {
+      body: {
+        endpoint_revision: firstRevision,
+        fingerprint,
+        key_type: "ssh-ed25519",
+        previous_fingerprint: olderPin.fingerprint,
+        previous_key_type: olderPin.key_type,
+      },
+      noBearer: true,
+    },
+  ]);
+  expect(f.state.calls).toHaveLength(1);
+  expect(f.state.details).toBe(1);
+  await page
+    .getByRole("button", { name: "Обновить карточку", exact: true })
+    .click();
+  await expect(
+    page.getByText(olderPin.fingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(replace).toHaveCount(0);
+  expect(f.state.accepts).toHaveLength(1);
+  expect(f.state.calls).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+});
+
+test("A rejected step-up during trust acceptance discards the proof and typed confirmation", async ({
+  page,
+}) => {
+  const f = await stub(page, { fresh: true });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  await request(page).click();
+  await page
+    .getByRole("button", { name: "Закрепить ключ", exact: true })
+    .click();
+  const modal = page.getByRole("dialog");
+  await modal
+    .getByLabel("Ожидаемый отпечаток SHA256", { exact: true })
+    .fill(fingerprint);
+  f.state.acceptReply = (r) => f.fail(r, 403, "step_up_required");
+  await modal
+    .getByRole("button", { name: "Подтвердить отпечаток", exact: true })
+    .click();
+  await expect(modal).toBeHidden();
+  await expect(page.getByText(fingerprint, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Закрепить ключ", exact: true }),
+  ).toHaveCount(0);
+  await page
+    .getByLabel("Пароль", { exact: true })
+    .fill("synthetic-local-password");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("123456");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(request(page)).toBeFocused();
+  expect(f.state.accepts).toHaveLength(1);
+  expect(f.state.calls).toHaveLength(1);
+  await expect(
+    page.getByRole("button", { name: "Закрепить ключ", exact: true }),
+  ).toHaveCount(0);
+  expect(f.state.foreign).toBe(0);
+});
+
+test("Access verification is available only through the secure pinned-card administrator flow", async ({
+  page,
+}) => {
+  const noTLS = await stub(page, { fresh: true, hostKey: olderPin });
+  await page.goto(noTLS.root + "/servers/41");
+  await expect(tab(page, "Проверка доступа")).toHaveCount(0);
+  await tab(page, "Ключ узла").click();
+  await expect(
+    page.getByText("Проверка доступа доступна только через HTTPS.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(noTLS.state.verifications).toEqual([]);
+  await page.unrouteAll();
+  const viewer = await stub(page, {
+    role: "viewer",
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+  });
+  await page.goto(viewer.root + "/servers/41");
+  await expect(tab(page, "Проверка доступа")).toHaveCount(0);
+  expect(viewer.state.foreign).toBe(0);
+  expect(viewer.state.verifications).toEqual([]);
+  await page.unrouteAll();
+  const f = await stub(page, { secure: true, hostKey: olderPin });
+  await page.goto(f.root + "/servers/41");
+  const access = tab(page, "Проверка доступа");
+  await access.click();
+  const begin = page.getByRole("button", {
+    name: "Ввести данные доступа",
+    exact: true,
+  });
+  await expect(page.getByLabel("Пароль узла", { exact: true })).toHaveCount(0);
+  await begin.click();
+  await expect(page.getByLabel("Пароль узла", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Пароль", { exact: true }).fill("synthetic-only-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(begin).toBeFocused();
+  expect(f.state.verifications).toEqual([]);
+  await begin.click();
+  const password = page.getByLabel("Пароль узла", { exact: true }),
+    username = page.getByLabel("Имя пользователя узла", { exact: true });
+  await expect(password).toHaveAttribute("type", "password");
+  await expect(password).toHaveAttribute("autocomplete", "off");
+  await expect(password).toHaveValue("");
+  await page.setViewportSize({ width: 320, height: 780 });
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await username.fill("sample");
+  const secret = "  synthetic-only-node  ";
+  await password.fill(secret);
+  let release!: () => void;
+  const wait = new Promise<void>((ok) => (release = ok));
+  f.state.verifyReply = async (r) => {
+    await wait;
+    await r.fulfill({ json: { verified: true } });
+  };
+  await page
+    .getByRole("button", { name: "Проверить доступ один раз", exact: true })
+    .click();
+  try {
+    await expect.poll(() => f.state.verifications.length).toBe(1);
+    await expect(password).toHaveCount(0);
+    expect(f.state.verifications).toEqual([
+      {
+        body: {
+          endpoint_revision: firstRevision,
+          username: "sample",
+          method: "password",
+          password: secret,
+        },
+        noBearer: true,
+      },
+    ]);
+  } finally {
+    release();
+  }
+  await expect(
+    page.getByText("Доступ подтверждён в момент проверки.", { exact: true }),
+  ).toBeVisible();
+  await expect(password).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (text) =>
+        !location.href.includes(text) &&
+        ![sessionStorage, localStorage].some((s) =>
+          Object.values(s).some((v) => String(v).includes(text)),
+        ),
+      secret,
+    ),
+  ).toBe(true);
+  await expect(page.getByText(secret, { exact: true })).toHaveCount(0);
+  expect(f.state.calls).toEqual([]);
+  expect(f.state.verifications).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("The explicitly selected key file is write-only, and rejection never retries or retains credentials", async ({
+  page,
+}) => {
+  const f = await stub(page, { secure: true, fresh: true, hostKey: olderPin });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Проверка доступа").click();
+  const begin = page.getByRole("button", {
+    name: "Ввести данные доступа",
+    exact: true,
+  });
+  await begin.click();
+  const username = page.getByLabel("Имя пользователя узла", { exact: true }),
+    method = page.getByLabel("Способ проверки", { exact: true });
+  await username.fill("sample");
+  await method.selectOption("key");
+  await page.setViewportSize({ width: 320, height: 780 });
+  await accessibility(page);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  const keyfile = page.getByLabel("Файл приватного ключа", { exact: true });
+  const pass = page.getByLabel("Фраза ключа", { exact: true });
+  await expect(pass).toHaveAttribute("type", "password");
+  await keyfile.setInputFiles({
+    name: "synthetic.pem",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(16385, 65),
+  });
+  await pass.fill("discard-me");
+  await page
+    .getByRole("button", { name: "Проверить доступ один раз", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(f.state.verifications).toEqual([]);
+  await expect(keyfile).toHaveCount(0);
+  await begin.click();
+  await username.fill("sample");
+  await method.selectOption("key");
+  await expect(pass).toHaveValue("");
+  const raw = "synthetic-key-fixture\n";
+  await keyfile.setInputFiles({
+    name: "synthetic-private.pem",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(raw),
+  });
+  await pass.fill("  sample phrase  ");
+  f.state.verifyReply = (r) => f.fail(r, 403, "step_up_required");
+  await page
+    .getByRole("button", { name: "Проверить доступ один раз", exact: true })
+    .click();
+  await expect(keyfile).toHaveCount(0);
+  await expect(page.getByLabel("Пароль", { exact: true })).toBeVisible();
+  expect(f.state.verifications).toEqual([
+    {
+      body: {
+        endpoint_revision: firstRevision,
+        username: "sample",
+        method: "key",
+        private_key: raw,
+        passphrase: "  sample phrase  ",
+      },
+      noBearer: true,
+    },
+  ]);
+  await page.getByLabel("Пароль", { exact: true }).fill("synthetic-only-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(begin).toBeFocused();
+  expect(f.state.verifications).toHaveLength(1);
+  await begin.click();
+  await method.selectOption("key");
+  await expect(pass).toHaveValue("");
+  await expect(keyfile).toHaveValue("");
+  await tab(page, "Обзор").click();
+  await tab(page, "Проверка доступа").click();
+  await expect(keyfile).toHaveCount(0);
+  expect(f.state.verifications).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("Historical topology and an imported online marker never imply a current connection", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    archive: true,
+    recordedStatus: "online",
+    topology: {
+      jump_server_id: "42",
+      topology_state: "recorded_valid",
+      dependent_count: 2,
+      raw: "PRIVATE-DIAGNOSTIC",
+    },
+  });
+  await page.goto(f.root + "/servers/41");
+  await expect(
+    page.getByText("Сохранённая пометка: доступен", { exact: true }),
+  ).toBeVisible();
+  await tab(page, "Записанные сведения").click();
+  await expect(
+    page.getByText("Записанная топология", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("№42", { exact: true })).toBeVisible();
+  await expect(page.getByText("Связь записана", { exact: true })).toBeVisible();
+  await expect(page.getByText("2", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+  ).toHaveCount(0);
+  expect(f.state.calls).toEqual([]);
+  expect(f.state.verifications).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+});
+
+test("A stale or changed pinned key closes the secure credential form until an explicit card refresh", async ({
+  page,
+}) => {
+  const f = await stub(page, { secure: true, fresh: true, hostKey: olderPin });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Проверка доступа").click();
+  const begin = page.getByRole("button", {
+    name: "Ввести данные доступа",
+    exact: true,
+  });
+  await begin.click();
+  const user = page.getByLabel("Имя пользователя узла", { exact: true }),
+    pass = page.getByLabel("Пароль узла", { exact: true });
+  await user.fill("sample");
+  await pass.fill("synthetic-stale-secret");
+  f.state.verifyReply = (r) => f.fail(r, 409, "host_key_mismatch");
+  await page
+    .getByRole("button", { name: "Проверить доступ один раз", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Ключ узла не совпал с закреплённым. Проверка остановлена. Обновите карточку и независимо проверьте отпечаток.",
+  );
+  await expect(tab(page, "Обзор")).toBeFocused();
+  await expect(tab(page, "Проверка доступа")).toHaveCount(0);
+  await expect(pass).toHaveCount(0);
+  expect(f.state.verifications).toHaveLength(1);
+  f.state.endpointRevision = nextRevision;
+  await page
+    .getByRole("button", { name: "Обновить карточку", exact: true })
+    .click();
+  await tab(page, "Проверка доступа").click();
+  await expect(pass).toHaveCount(0);
+  expect(f.state.verifications).toHaveLength(1);
+  await begin.click();
+  await expect(pass).toHaveValue("");
+  await pass.fill("synthetic-canceled-secret");
+  await page.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(begin).toBeFocused();
+  await expect(pass).toHaveCount(0);
+  await begin.click();
+  await expect(pass).toHaveValue("");
+  expect(f.state.verifications).toHaveLength(1);
+  expect(f.state.calls).toEqual([]);
   expect(f.state.foreign).toBe(0);
   expect(f.state.unexpected).toBe(0);
 });

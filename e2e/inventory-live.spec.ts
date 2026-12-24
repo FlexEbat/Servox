@@ -60,6 +60,9 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
       (r) => r.url() === api + "servers" && r.request().method() === "POST",
     );
     await page
+      .getByRole("button", { name: "Проверить данные", exact: true })
+      .click();
+    await page
       .getByRole("button", { name: "Создать карточку", exact: true })
       .click();
     const created = await submitted;
