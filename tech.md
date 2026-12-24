@@ -1,13 +1,14 @@
-<!-- i18n-source: tech.md sha256:1a675ccdc6c9 -->
 # tech.md: Servox project specification
 
-**Version: v2** (2026-12-22)
+**Version: v3** (2026-12-24)
 
 **Based on template: t1**
 
 **Localization: deferred**
 
 Changelog:
+
+- v3: the owner designated this English original as the sole source. Consolidated delivery status, licensing, toolchain, CI scope, the Signal Desk design and the available offline catalog. Future acceptance criteria remain intact.
 
 - v1: first version of the Servox specification. Frozen: data schema (section 4), data API (section 5), REST contract (section 7), permission matrix (section 18), set of UI primitives (section 6). Localization is deferred until slice L.
 - v2: metrics are stored under configurable policies (all series are collected, the administrator chooses what to store and how); the bastion (ProxyJump) is part of the product and off by default; external testers (Multitest) were added to the catalog; template parameters are passed as `SERVOX_PARAM_<NAME>`; settings `ssh.deny_cidrs`, `ssh.jump_enabled`, `monitor.max_db_gib`, `retention.metrics_other_days` were added; `PUT /settings/metrics-pins` was removed and `/metric-policies` was added.
@@ -29,18 +30,39 @@ This is the project's source of truth. Read it before every task and do what it 
 | parameter                          | value in this project                                                                   |
 | ---------------------------------- | --------------------------------------------------------------------------------------- |
 | project name                       | Servox                                                                                  |
-| source language of `tech.md`       | ru                                                                                      |
+| source language of `tech.md`       | en                                                                                      |
 | product and document languages     | ru, en                                                                                  |
 | default product language           | ru                                                                                      |
 | stack profile                      | A.2 (Go) for the server, a custom profile for the Svelte SPA (table in section 2)       |
-| runtime or compiler version        | Go 1.25 (`go.mod`, `toolchain` directive), Node.js LTS 22 or newer only for building the SPA (`.nvmrc`) |
+| runtime or compiler version        | Go 1.26.12 (`go 1.26.0` and `toolchain go1.26.12` in `go.mod`), Node.js LTS 22 or newer for build tooling (`.nvmrc` pins 24) |
 | task runner                        | make                                                                                    |
 | CI platform                        | GitHub Actions                                                                          |
 | delivery method                    | static binary (linux amd64 and arm64) with a systemd unit file; Docker image in two variants (`full` with Ansible, `slim` without it) |
 | has a user interface               | yes (SPA, embedded in the binary)                                                       |
 | has users and authentication       | yes                                                                                     |
 | localization                       | deferred until slice L, mode set in the file header                                     |
-| license                            | GPL-3.0-or-later                                                                        |
+| license                            | Apache-2.0                                                                        |
+
+### Current implementation and verification
+
+This is the owner's English original, not a translation. The numbered plan describes the finished product; the following is the delivery record, not a waiver of later criteria. Product localization is deferred, and the shipping interface remains Russian.
+
+| Area | Accepted behavior |
+| --- | --- |
+| 0A–0B: foundation and verification | Embedded Svelte UI and Go entry point, SQLite schema, request and CSRF controls, shared interface primitives, commit and CI checks, coverage, mutation and traceability. The complete-stage gate checks real test registrations, not mentions of an ID. |
+| 1: secrets | A file-backed master key, explicit warning for the environment fallback, sealed storage, recovery-safe key rotation and log redaction. Online service and CLI use the same configured key; secret values do not belong in logs or Git. |
+| 2: accounts | One-time setup, local sign-in, TOTP and recovery codes, roles, profile, account management, step-up and session revocation. An expired session observed by the server stays revoked even if policy is relaxed later. |
+| 3: audit and identity | Audit chain, scoped bearer tokens, optional single sign-on, role mapping and scoped security settings. A token never gains new catalog access. Local sign-in can be disabled only after a fully verified, active administrator on the current provider configuration. See the [operator procedures in section 7](#audit-api-tokens-and-single-sign-on). |
+| 4: local server catalog only | S4.1 (catalog metadata) and S4.11 (maintenance) are covered. Only the local parts of S4.9, S4.10, S4.13 and S4.15 are available; S4.2–8, S4.12, S4.14 and S4.16–18 remain unimplemented. Section 7 defines the delivered offline contract. The full server-management stage is **not complete**. |
+| Later stages and release | Not certified. No deployment, release, broad load acceptance, Rocky Linux run, or branch-protection change is implied by a green current-stage build. |
+
+**Known response-format exception:** ordinary API errors use the JSON envelope in section 7. A recovered handler panic discards buffered API headers/body, logs the request ID without the panic text and returns HTTP 500 with an empty body and the request ID in the header. Do not rely on JSON for this case; no partial response or stack trace is exposed.
+
+**Owner decisions:** the repository's original `LICENSE` is Apache-2.0, not a license change for third-party packages. Go is pinned to 1.26.12. The final English README belongs at the end of the documentation work. Signal Desk is the design contract in section 6. GitHub Actions is the primary CI system; Debian is required, and automatic Rocky verification is deferred, not passed. The retained manual fixture is separate from required CI. Automated accessibility evidence does not stand in for manual acceptance.
+
+**Verified dependency baseline:** `modernc.org/sqlite v1.64.0`, `github.com/coder/websocket v1.8.17`, `golang.org/x/oauth2 v0.38.0`, `golang.org/x/crypto v0.62.0`, `golang.org/x/net v0.65.0`, `golang.org/x/text v0.45.0`, `github.com/go-jose/go-jose/v4 v4.1.9`, `github.com/prometheus/common v0.74.0`; web tooling: `vite 8.4.4`, `vitest 5.1.2`, `@vitest/coverage-v8 5.1.2`, `typescript 7.1.2`. Upgrade the paired coverage provider and test runner together. Preserve required pins for later modules even when not yet imported. A dependency PR does not certify a platform that the CI matrix does not run. The manual Rocky image stays on major version 9; the proposed major version 10 was not accepted or tested.
+
+**Svelte type checking:** svelte-check 4.8.2 uses the official `@sveltejs/ts-content-mapper 0.2.2` with native TypeScript 7. The upstream integration is labeled experimental. Both the project and deliberate script and markup errors in an isolated component are checked; a missing mapper or a generic failure is not accepted. The strict compiler options, project includes and warnings policy stay in force.
 
 ### Deviations from the template
 
@@ -102,7 +124,7 @@ Non-functional requirements. Reference environment: 2 vCPU, 2 GiB RAM, SSD, Linu
 
 ## 2. Stack
 
-- Runtime: Go 1.25, the version is recorded in the `go` and `toolchain` directives of `go.mod`. SPA build: Node.js LTS (22 or newer), version in `.nvmrc`; Node is not part of the shipped artifact.
+- Runtime: Go 1.26.12; `go.mod` sets the language version to `1.26.0` and pins `toolchain go1.26.12`. SPA build: Node.js LTS 22 or newer (currently 24 in `.nvmrc`); Node is not part of the shipped artifact.
 - Language and framework: Go and the standard library (`net/http`, `log/slog`, `embed`) for the server; TypeScript, Svelte 5 and Vite for the SPA. The finished SPA is built into static files and embedded in the binary via `embed`.
 - Storage: SQLite (the cgo-free driver `modernc.org/sqlite`, WAL mode), two files: `main.db` (data) and `metrics.db` (time series). The directory comes from the environment variable `SERVOX_DATA_DIR`.
 - Go dependencies and their purpose: `golang.org/x/crypto` (ssh, argon2, chacha20poly1305, hkdf), `github.com/pkg/sftp` (file upload), `github.com/coder/websocket` (terminal), `github.com/coreos/go-oidc/v3` and `golang.org/x/oauth2` (SSO), `github.com/pquerna/otp` (TOTP), `rsc.io/qr` (QR for TOTP), `github.com/prometheus/common` (metrics format parsing), `github.com/robfig/cron/v3` (cron parsing), `gopkg.in/yaml.v3` (templates, playbooks). Mail goes through `net/smtp` from the standard library, Docker through the CLI on the server over SSH, SSH only through `x/crypto/ssh`.
@@ -166,7 +188,7 @@ go.mod, go.sum, .nvmrc, Makefile
 .golangci.yml, lefthook.yml, .gitleaks.toml, .gitignore, .dockerignore
 Dockerfile                        targets: full (with Ansible), slim
 deploy/servox.service             systemd unit
-LICENSE                           GPL-3.0-or-later
+LICENSE                           Apache-2.0
 tech.md  + translations           section 17, translations are created by slice L
 README, CONTRIBUTING, SECURITY, CHANGELOG  + translations
 cmd/servox/main.go                subcommands: serve, keygen, rekey, admin, backup, audit, healthcheck, version
@@ -678,6 +700,80 @@ For every entity from section 4 a CRUD set applies: `Create<E>(ctx, New<E>) (<E>
 - The UI font is the system one, with a monospace stack for the terminal, logs and editors (with Cyrillic support).
 - Times are shown in the user's time zone; the hover tooltip gives UTC.
 
+### Signal Desk design system
+
+Adopted design baseline for the self-hosted web panel, not the CLI. This contract supplements the accessibility, localization and security requirements in sections 17–19. It defines presentation, not the availability of future screens, controls or data.
+
+#### The decision
+
+Build a quiet, compact operator's console. A user should be able to answer three questions without hunting: **what am I looking at, what state is it in, and what can I safely do next?** A narrow instrument strip, left-aligned text, tabular readings and clearly separated action areas do the work. The signature is a small **Signal Desk notch**: two offset horizontal slots forming a stepped S next to the Servox wordmark. Use the same visual rhythm for the short active-section indicator, not as background decoration.
+
+Use a blue-slate chassis and one ice-blue action accent. Green, amber and red describe states; they are not competing brand colors. No neon glow, glass, ornamental gradients, fake charts, dashboard filler, marketing hero or third-party fonts. The console must remain legible on a small incident-response laptop and on a phone.
+
+#### Tokens
+
+Use semantic CSS custom properties, with literal color definitions only in the theme layer. Default dark, explicit light, or follow system using `data-theme`; the system mode must use the same maps as the explicit modes. Do not fetch a theme over the network.
+
+| CSS token | Dark | Light | Role |
+|---|---|---|---|
+| `--page` | `#111C24` | `#EFF4F5` | Application canvas |
+| `--surface` | `#182934` | `#FFFFFF` | Header, fields, panels |
+| `--raised` | `#203541` | `#E6EFF2` | Selected row or secondary plane |
+| `--fg` | `#ECF3F4` | `#112E3B` | Main text |
+| `--muted` | `#ABC0CA` | `#45616D` | Supporting text, chart axes |
+| `--border` | `#344B55` | `#C2D3DA` | Decorative dividers only |
+| `--control-border` | `#79939F` | `#597782` | Input and interactive outlines |
+| `--accent` | `#81CEE1` | `#006581` | Primary action, links, current navigation |
+| `--ink` | `#10303D` | `#FFFFFF` | Text on accent |
+| `--focus` | `#A5E4F0` | `#065A75` | External keyboard focus ring |
+| `--good` | `#93D9AB` | `#216345` | Healthy or successful |
+| `--warn` | `#F6C779` | `#795007` | Needs attention |
+| `--bad` | `#FFACA6` | `#A3272E` | Error or destructive action |
+| `--danger-ink` | `#301419` | `#FFFFFF` | Text on danger |
+
+The three base surfaces are canvas, surface and raised. Calculated minimum WCAG contrast across those surfaces and both themes: main text **11.35:1**, supporting text **5.65:1**, accent text **5.66:1**, control borders **3.94:1**, focus **6.60:1**. Primary button text on its fill is at least **6.61:1**. These are palette checks, not a claim that every rendered state passes; test overlays, disabled states, charts and adjacent boundaries separately. A decorative divider must never be the only indication that a control exists.
+
+Reserve `--chart-0..3` for actual data series. Dark: `#81CEE1`, `#C9B4F1`, `#F6C779`, `#A5BEFA`; light: `#006581`, `#704C9C`, `#795007`, `#395CA5`. Derive subdued area fills independently for both themes. Label or directly distinguish series, with a text summary and togglable legend. Do not treat a position in this sequence as a warning or severity.
+
+#### Type and geometry
+
+- Use local system UI fonts with Latin and Cyrillic coverage. Use the local monospace stack only for terminals, logs, code, literal identifiers and recovery codes. No third-party requests. Use tabular numerals for comparable readings and timestamps; do not make every small label monospace.
+- Text scale in CSS pixels at the default font size: page title 28/34 (up to 36/42 on wide screens), section heading 20/26, body and form text 16/24, labels and table cells 14/20. Section titles use sentence case; reserve weights 600–700 for hierarchy or a selected item.
+- Spacing steps: 4, 8, 12, 16, 24, 32, 48. Controls: 6px corner; groups: 10px; status dots: circular. Flat surfaces with one divider or one boundary per region, not nested piles of cards. Shadow only where an overlay needs separation.
+- At wide sizes align header and content to the same grid, max 80rem; keep the auth task at 26–28rem and long copy under 72 characters per line. Use 16px outer gutters on small screens, increasing to 32px. Row height about 40px on desktop; 44px interactive targets on touch where practical, never below the product's 24×24 CSS px minimum. Wrapping must increase row height.
+
+#### Patterns by task
+
+| Task | Composition and behavior |
+|---|---|
+| Public overview | The brand, current section and theme control form a compact top bar. Show a real panel health result and a “check again” action in a single status strip. A checking state is neutral, not green. Do not expose protected fleet or account data or invent online hosts. Keep the existing guest sign-in and authenticated navigation behavior. |
+| Sign-in / setup / second factor | One left-aligned task column. Title, short instruction, visible labels above fields, field-local errors, one primary submit. Keep password visibility available and named. In setup, QR, manual key and code entry follow reading order. Never render a real secret in a screenshot, example, toast or status message. |
+| Recovery | Explain that recovery codes are shown once; retain keyboard-selectable text and the explicit acknowledgement. No automatic clipboard access, auto-copy, masked-until-hover content or decorative QR treatment. |
+| Profile | Read from identity and preferences to security to sessions. Group related controls; only one primary action per form. Render sessions as aligned rows, mark the current one in words, keep revoke actions distinct from ordinary navigation. |
+| Users | Make the list and the selected record the working surface; keep creation available and group destructive operations separately. Show role and state in text. On wide screens a list + detail layout is appropriate; on narrow screens detail follows the selection control in reading order. Never display actions a role is not permitted to use. |
+| Future fleet and operations | Introduce only when the corresponding slices ship. Group real health, alerts and jobs in shared-alignment rows. A real problem outranks a decorative metric. Keep timestamps locally formatted with UTC available on focus/hover; actual metric values, units and textual state must remain visible alongside charts. No mock activity or inferred host health. |
+
+Below **640px**, data tables become labeled record cards, not a shrunken desktop table. At **320px**, page chrome fits without horizontal scrolling; only a terminal or intrinsically wide data region may scroll inside its own labeled container. As server navigation grows, use the narrow-screen dropdown required by §6. Keep the tab sequence identical to the visual reading order; never use CSS order to move focusable controls past one another.
+
+#### Interaction and accessibility
+
+- Reuse the frozen Svelte primitives in `web/src/lib/ui`. No new component library, design-system dependency, icon pack, external stylesheet or relaxed CSP. Keep the decorative brand mark hidden from assistive technology; the wordmark is text.
+- An active navigation item has a short indicator **and** `aria-current`. A status combines a dot/shape with localized text. A destructive button names the action; retain the product's confirmation and step-up requirements. Use borders, text and structure as well as color.
+- Visible focus: 3px outline, 3px offset, room on all sides. Retain the skip link, native form labels and errors bound to their actual inputs, the single meaningful page heading, modal focus return and terminal escape path. In forced-colors mode use system focus colors rather than hiding the indicator.
+- Four states for each real data region: loading with reserved space, empty with a relevant next action, failure with a local retry, success with polite feedback. Only genuinely critical alerts interrupt. Announcements must not include credentials. Motion is brief feedback to input (about 120–180ms); remove decorative transitions for reduced motion. No perpetual LED pulse.
+- Respect locale and theme selection. Every visible string comes from the typed dictionary, including empty states and labels. Do not truncate meaningful Russian labels, long account names or recovery strings; wrap where possible. Do not add English product labels ahead of the translation slice.
+
+#### Adoption and verification
+
+1. Put theme tokens in `web/src/style.css` / `web/src/primitives.css`; keep the existing token names consumed by uPlot and xterm. Style `AppShell.svelte`, buttons, fields, tables, dialogs, badges and status dots with the shared tokens.
+2. Apply layout classes to `web/src/routes/Panel.svelte`, `AuthForm.svelte`, `RecoverySheet.svelte`, `profile/Profile.svelte` and `users/Users.svelte`. Preserve the existing requests, role checks and session behavior; this is not an authentication rewrite.
+3. In the project's Playwright/axe jobs, verify dark, light and system mode; widths 320, 768 and 1440; 200% zoom/reflow; keyboard-only setup/login → 2FA → profile → users, visible focus, ordinary and destructive actions, error/retry and disabled states. At 320px there must be no page overflow. At the 639/640 boundary verify labeled cards switch to a real table. Check terminal/command surfaces only against the existing local fixtures. Capture representative screenshots from synthetic data, not from an operator's preview. Do not publish screenshots that can contain an enrollment QR, recovery or setup key, real user name or session address; render sensitive regions as placeholders or omit those frames.
+4. An automated contrast/axe pass is not equivalent to a screen-reader review. Record any unverified manual checks rather than claiming conformance.
+
+##### Design provenance
+
+This is an original Servox decision, not a downloaded theme. [UI/UX Pro Max's design workflow](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/main/.claude/skills/ui-ux-pro-max/SKILL.md) prioritizes accessible interaction. Its [operational dashboard style records](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/main/src/ui-ux-pro-max/data/styles.csv) and [product reasoning dataset](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/main/src/ui-ux-pro-max/data/ui-reasoning.csv) informed the compact layout, data hierarchy and labeled live states. Servox deliberately keeps the specification's system fonts, restrained motion, dark default, text equivalents and mobile rules instead of copying a stock palette or visual effect. No external skill code or design assets are required at runtime.
+
 ### Screens
 
 | SPA path                        | screen                                                                                                                                                 | role for viewing   |
@@ -814,6 +910,75 @@ Rules that apply in any project:
 - Every mutating session request carries the header `X-Servox-Request: 1` (section 18). Requests with a `Bearer` token do not need it.
 - The return address after login (`next`) goes through `safeRedirect` (section 18).
 - Lists: the sort order is fixed in the slice, `limit` from 1 to 200 (50 by default), the response is `{items, total}`.
+
+### Audit, API tokens, and single sign-on
+
+#### Audit a change
+
+Administrators can open **Журнал аудита** and filter events by action, actor, server, result, or UTC interval. The newest event appears first. A synchronized role change records the affected account ID and its old and new panel roles. Account-targeting CLI entries identify the user by ID and the actor as CLI. The API under `/api/v1` offers the same read-only views: `GET /audit` accepts `limit` (1–200), `offset`, `action`, `actor`, `server`, `result`, `from`, and `to`; times use RFC 3339. `GET /audit/verify` reports `ok`, `ok_through`, and `first_broken`. A zero first-broken value means no broken event was found.
+
+On the Servox machine, run `servox audit verify` against the existing private data directory. It opens the existing main database read-only; it does not initialize storage, migrate a schema, or recreate a missing metrics database. If verification reports an event number, preserve the current files and investigate before restoring from a known-good backup. Retention uses `retention.audit_days` (30–3650, default 365) and records a checkpoint for the verified, expired prefix. The chain is a local integrity check, not an external attestation.
+
+A successful change and its audit event commit together. Failed requests and denied access are recorded separately. Audit records store fixed metadata, never request bodies, authentication codes, provider tokens, or the value of an API credential.
+
+#### Issue a token
+
+Open **Токены API** in an enrolled account. Choose a name and a role no higher than your current role. An operator or administrator token also requires recent reauthentication. The default expiry is 90 days; a token cannot last more than 365 days. Limit it to specific CIDR ranges if possible.
+
+Copy the full value from the creation receipt directly to the intended secret store. Servox can show the short prefix and metadata later, but not the full token. Send it only in the HTTP `Authorization: Bearer` header over TLS, without cookies. Never put it in a URL. An administrator can list or revoke all tokens; other users can manage only their own. The effective role cannot exceed the account's live role. An expired or revoked token, a disabled account, or an address outside its CIDR policy is denied.
+
+API credentials cannot administer users, tokens, security settings, or reauthentication. They do not create browser sessions. In this version the supported bearer reads are `GET /auth/me` and, for an administrator token, the two audit endpoints.
+
+#### Configure an OpenID Connect provider
+
+1. Set the panel's canonical public HTTPS address with `SERVOX_BASE_URL`. Register the exact `/api/v1/auth/oidc/callback` URL below that address. Use the authorization code flow with PKCE S256 and the `client_secret_basic` token-endpoint authentication method.
+2. As an administrator, reauthenticate, then open **Настройки**. Set the HTTPS issuer, client ID and write-only client secret. Include the `openid` scope. Choose the name and group claims, map groups to panel roles, and decide whether new identities may be created. With an email-domain allowlist, the provider must supply a verified matching address. Servox identifies users solely by issuer and subject, never by email.
+3. Save, then use the provider test button. It verifies reachability and discovery metadata, **not** a user's membership, credentials, or ability to sign in. The panel validates outbound destinations. Loopback and link-local destinations remain forbidden; `SERVOX_OUTBOUND_ALLOW_PRIVATE=1` additionally permits eligible private networks and internal DNS names.
+4. Sign in through the provider in a separate browser session and confirm the mapped administrator can use the panel. Keep a working local administrator until this succeeds. Without explicit trust in the provider's MFA, local enrollment and a local second factor remain in force when required. Trusted provider reauthentication requests fresh authentication and verifies the returned authentication time.
+5. Turn off local sign-in only after a fully authenticated administrator from the current provider configuration has been verified. Re-enable local sign-in before changing or disabling that configuration. Changing provider configuration invalidates its outstanding sign-ins, sessions, and API tokens.
+
+The browser's OIDC state cookie lasts 10 minutes, is HTTP-only, host-only, and SameSite=Lax for the provider callback. On HTTPS it is Secure and uses the `__Host-` prefix and required root path; the local HTTP development cookie is scoped to the OIDC endpoint instead. Session and second-factor cookies remain SameSite=Strict. Client secrets are sealed in storage and included in atomic master-key rotation; a settings read never returns them or their ciphertext.
+
+If the provider is unavailable, an authorized local operator with access to the private data directory and master key can run `servox admin enable-local-login` on the Servox machine and sign in with an existing active local administrator. The command restores the method; it does not create an account or print a credential.
+
+### Offline catalog: available behavior
+
+The **Servers** catalog stores operator-entered metadata in Servox. Creating a card does not contact the address, verify a host, import credentials, start a terminal, or enqueue any remote work. A stored host is text, never an outbound link. This release intentionally does not implement remote enrollment or monitoring.
+
+#### Working with cards
+
+Open **Каталог серверов**. An administrator can create a card with a name, an address without a scheme or port, and a separate port (1–65535). The optional country is an assigned uppercase ISO 3166-1 alpha-2 code. Tags are lowercase, start with a letter or digit, and may also contain underscores and hyphens; a card accepts up to 20 tags of at most 32 characters. Assign a section when departments or sites need their own view. Renaming or deleting a section does not delete its cards.
+
+Search matches literal text in names and addresses, including `%` and `_`; case and canonically equivalent Unicode spellings compare alike. Filters for section, country, tag, and recorded status may be combined. Newly created cards show **Доступность не проверялась**. An existing offline marker is historical, not a live check. Other operational states are not presented as current availability.
+
+| Operation | Minimum access |
+| --- | --- |
+| List/read sections, tags, and cards | Viewer |
+| Set/clear a local card's maintenance deadline | Operator |
+| Create/edit card metadata and sections | Administrator |
+| Forget a local card | Administrator, fresh step-up, exact current name |
+
+Access requires an authenticated, unrestricted browser session; the catalog does not expand the rights of previously issued API tokens. Existing origin and CSRF checks apply. The UI offers only permitted actions; the server always rechecks permissions.
+
+A maintenance deadline must be later than the server's current time and no more than 30 days ahead. `null` clears it. This is a stored window, not a remote action. Forget removes only a locally owned card, without contacting the recorded machine. Active or indeterminate runs, unresolved alerts, or an active terminal prevent removal; completed job and terminal history retains its server name, and audit records retain their numeric target. Managed/imported records and records with operational dependencies are read-only here: absence of credentials is not proof of local ownership.
+
+#### API
+
+All paths below are under `/api/v1`. IDs are canonical positive decimal **strings**. List responses have `items` and `total`; empty collections are arrays.
+
+- `GET /groups`; `POST /groups` or `PATCH /groups/{id}` with `name` and optional integer `position` (0–1,000,000); `DELETE /groups/{id}` detaches local cards and refuses if it would disturb managed data.
+- `GET /tags` lists assigned tags. Create, replace, or remove assignments using the card's `tags` array; unassigned tags are not independent records.
+- `GET /servers` accepts `group_id`, `country`, `tag`, `status` (recorded `offline` or `unknown`), `q`, `page` (one-based), and `limit` (default 20, maximum 200). `GET /servers/{id}` returns one card.
+- `POST /servers` requires `name`, `host`, `port`; optional fields are `group_id` (nullable), `country`, `description`, `tags`. A nonempty `PATCH /servers/{id}` changes only supplied fields. Credential, bastion, provisioning and computed-status fields are not accepted.
+- `PUT /servers/{id}/maintenance` requires `until` (RFC 3339 instant or `null`). `DELETE /servers/{id}` requires exactly the supported mode `forget` and `confirm_name`. Neither operation connects to a machine.
+
+Successful mutations and rejected requests enter the existing audit trail. Audit records contain the actor, action, stable numeric target where known and outcome, not the host, description, tags, request body or credentials.
+
+#### Verification boundary
+
+`make inventory-check` exercises the offline metadata, filtering and maintenance contracts, the permission and audit paths, and rollback on storage errors. The GitHub browser job also opens the actual application on loopback with ephemeral test data. These checks cover S4.1 and S4.11. Only the local metadata aspects of S4.9 (forget), S4.10 (stored status), S4.13 (display) and S4.15 (catalog screens) are available, not those criteria in full.
+
+S4.2–8, S4.12, S4.14 and S4.16–18 are not implemented. There is no fingerprint scan, remote provisioning/key management, connection pool, polling or bastion support. The required complete-stage CI boundary remains **3**. The separate whole-project trace intentionally reports missing future work instead of treating this scoped inventory as a complete server-management stage.
 
 ---
 
@@ -989,9 +1154,9 @@ Tasks from the table in section 2.
 
 - `gate` = `fmt`, `lint`, `types`, `docs`, `criteria`, `cov`. Until slice 0B `gate` = `fmt`, `lint`, `types`, `test`.
 - `gate-full` = `gate`, `build`, `integration`, `e2e`.
-- CI additionally runs `audit`, `secrets`, `mut`, `load`, `links`.
+- CI additionally runs `audit`, `secrets`, `mut`, `load` when implemented, `links`, and the required Debian fixture. The available `criteria-stage THROUGH=<reviewed-stage>` selects an inclusive trace boundary, and `gate-stage THROUGH=<reviewed-stage>` uses that trace with every other gate check unchanged.
 
-A red `gate`: the slice is not closed. Gate fixes are made in the same session. A slice is closed by a green CI (section 20).
+The unqualified `criteria`, `gate` and `gate-full` cover the whole plan. Their strict trace fails when future criteria lack tests; this is a readiness result, not a pass and not a failure of a completed earlier stage. For staged delivery, the required PR job uses `make gate-stage THROUGH=<reviewed-stage>`: the same format, lint, type, documentation and coverage checks, with the trace limited to that inclusive stage. Run the other required jobs and any applicable scoped check in section 20. A failure inside that scope blocks delivery. A partial feature can be delivered with its explicit scope but does not close its stage or advance the boundary.
 
 What each task catches:
 
@@ -1013,7 +1178,7 @@ Git hooks (the `hooks` task):
 | commit-msg | `commit` per the format of section 11 |
 | pre-push   | `gate`                              |
 
-Hooks give fast feedback. The mandatory barrier is CI: skipping hooks (`--no-verify`) does not bypass it.
+Hooks give fast feedback. The local pre-push hook still invokes the strict whole-project `gate`; before the plan is complete its trace can remain red for missing future criteria. The mandatory staged delivery barrier is GitHub Actions, whose own checks are not bypassed by skipping local hooks (`--no-verify`).
 
 
 ---
@@ -1022,7 +1187,7 @@ Hooks give fast feedback. The mandatory barrier is CI: skipping hooks (`--no-ver
 
 Code, comments, commits, test names, console and log messages: in English. UI texts live only in dictionaries (section 17). There are no literals with letters of alphabets other than Latin outside dictionaries; a test checks this.
 
-`tech.md` is written in the source language from the parameter table. Public documents are written in English.
+The canonical `tech.md` and public documentation are written in English. Russian remains the product default. The final top-level README is deferred to documentation and release work; its current absence does not complete those requirements.
 
 Commits, Conventional Commits, fixed format:
 
@@ -1033,7 +1198,7 @@ type(scope): summary
 - `type` from the set `feat|fix|test|refactor|chore|docs`;
 - `scope`: lowercase Latin letters, digits and a hyphen;
 - `summary` in the imperative mood, starting with a lowercase letter, without a period, up to 50 characters;
-- the body only to explain _why_, not _what_;
+- describe the concrete change. Do not put plan or specification labels or test reports in subjects. Omit the body unless a non-obvious reason warrants one;
 - commit in small steps as you work, not with one commit at the end. Where possible each commit passes `types`.
 
 Examples: `feat(servers): add group filter to list`, `test(validate): cover empty server name`. Service commits `Merge ...` and `Revert "..."` are not checked for format.
@@ -1050,19 +1215,19 @@ Before writing the README look at [https://docs.github.com/en](https://docs.gith
 ### For one slice
 
 1. The slice's acceptance criteria from section 15 are met. The slice's scenarios have been checked by hand in a browser or a terminal.
-2. Tests are written from the criteria, `gate` is green, `criteria` names no criterion without a test.
+2. Tests are written from the criteria. For a completed stage, `gate-stage THROUGH=<reviewed-stage>` and its required jobs are green, and the scoped trace names no missing required test through that stage. Later missing criteria remain visible in the strict whole-project trace. Passing a separately named subset does not complete an unfinished stage.
 3. If the product has a UI: the slice's pages and states are added to the `e2e` accessibility check list, with no violations.
 4. Every new visible string is in the default-language dictionary. Other languages appear in slice L.
 5. There are no new files, abstractions or dependencies beyond those described in this file.
 6. There is no dead code, stubs, `TODO` or `FIXME`: unused exports, components, styles, dictionary keys.
 7. The review per section 16 was done in a separate session, blocking findings were fixed, the rest were handed to the owner.
 8. Commits follow the convention of section 11.
-9. CI is green on the slice's branch.
+9. All required GitHub Actions checks for the declared scope pass on the final PR head; check the resulting main commit after merging.
 10. `tech.md` is unchanged (a contract change goes separately, through section 13).
 
 ### For the whole product
 
-The product is accepted when all slices of section 15 are closed and the criteria of slice R are met: the features from section 1 work, the non-functional requirements are confirmed by measurements, an upgrade from the previous release and a restore from a backup have been checked, the threat model of section 18 has been walked through, documents and translations are complete and proofread, and the release candidate has run for its trial period without blocking defects.
+Whole-product acceptance requires the unqualified strict `criteria`, `gate` and `gate-full` to pass, not just a stage build. The product is accepted when all slices of section 15 are closed and the criteria of slice R are met: the features from section 1 work, the non-functional requirements are confirmed by measurements, an upgrade from the previous release and a restore from a backup have been checked, the threat model of section 18 has been walked through, documents and translations are complete and proofread, and the release candidate has run for its trial period without blocking defects.
 
 
 ---
@@ -1091,7 +1256,7 @@ The contract also includes: the list of languages, the names of cookies and envi
 - Think before code: state your assumptions, ask when something is ambiguous, show options instead of silently choosing.
 - Simplicity: no features beyond what was asked, no abstractions for one-off code, no handling of errors that cannot happen. Real operational failures (no disk space, storage locked or corrupted, port in use) belong to slice E and are handled there by its criteria.
 - Surgical changes: do not improve or refactor neighboring working code. Every changed line follows from the current task.
-- One slice per session. Do not roll out the whole application at once.
+- One slice per session. Do not roll out the whole application at once. Declare the reviewed boundary. If only a subset is delivered, list the omitted criteria, keep the previous complete-stage boundary, and do not claim the full stage or the project is ready.
 - Review is a second session in a new context, after the slice is ready, not in the same message where the code was written.
 - A red test means an error in the code. Do not delete, weaken or skip the test. A test contradicts a criterion: `CONTRACT GAP`.
 - You read only `tech.md` and ignore the translations.
@@ -1715,7 +1880,7 @@ The slice does not change product code except for the version number.
 ---
 ## 16. Review after every slice
 
-A separate session in a new context: the reviewer reads `tech.md`, the slice's diff and the `gate-full` result, but not the author's reasoning history. The slice is ready, the gate is green. The task of the session: look for problems, not praise what was written.
+An independent reviewer reads `tech.md`, the diff and the verification evidence, not the author's reasoning history. For staged delivery, inspect `gate-stage THROUGH=<reviewed-stage>`, any explicitly scoped checks and the required CI jobs. For whole-product acceptance, inspect the strict `gate-full` result. Report missing future criteria as pending, not passed; report an unverified subset as partial. The task is to find problems, not praise the change.
 
 Checklist:
 
@@ -1730,7 +1895,7 @@ Checklist:
 9. Security (section 18): no output of unescaped user text; queries are parameterized; redirects only through `safeRedirect`; cookies only through the common attributes function; values from cookies and forms pass a whitelist; user data does not enter response headers, the log and error messages.
 10. Multilingualism (section 17): no visible strings outside the dictionary; dates and numbers go through locale facilities; fragments in another language are marked.
 11. Accessibility (section 19), if there is a UI: labels are meaningful, the focus order matches the reading order, state is not conveyed by color alone, the page has a document title and a single `<h1>`. The states "loading", "empty", "error", "success" are handled where they are possible.
-12. `criteria` names no criteria without tests, coverage and mutations have not dropped.
+12. The trace names no missing required test within the declared completed-stage boundary; any delivered subset has its own evidence. The unqualified `criteria` must name no missing required test for whole-product acceptance. Coverage and mutation protections have not dropped.
 13. Coverage exceptions are justified by a comment.
 14. Any remote command is built only from `sshx` constants, data goes through stdin, SFTP or the script's environment, values inside prepared commands go through `QuoteShell`.
 15. Secrets (passwords, keys, tokens, values of secret variables) do not reach the log, job output, audit, API responses and error messages, and there is a canary in the test.
@@ -1739,7 +1904,7 @@ Checklist:
 
 Finding format: `blocker|follow-up`, `file:line`, what is broken, why.
 
-- A `blocker` is fixed in the same session, then the gate is re-run, and the slice is not closed until CI is green.
+- A `blocker` is fixed and its applicable gate is re-run. A completed stage requires green final-head CI for its full declared scope; whole-product readiness still requires the strict all-stage checks.
 - A `follow-up` is a problem outside the slice. The reviewer lists it in the report, the author does not fix it. The owner decides whether to schedule it. This way the surgical changes of section 14 are not violated.
 - A bug found gets a `BUG-<n>` regression test (section 9).
 
@@ -1951,20 +2116,24 @@ Checks:
 
 ## 20. CI/CD and release
 
-CI is a mandatory barrier: a slice is closed when CI is green on the slice's branch.
+GitHub Actions is the mandatory delivery barrier. Run the required jobs against the final PR head, merge without overrides, and check the merge commit on main. A green build confirms only its configured scope, not the full product plan.
+
+The required gate uses `SERVOX_CI_THROUGH=3` and `make gate-stage THROUGH=3`. It leaves 137 later required IDs outside that check; the scoped `make inventory-check` does not advance this boundary. The separate `Whole-project readiness` workflow runs the strict `make criteria` manually or weekly; the current trace reports 135 missing required IDs. CI-tagged or manual items are not passes merely because the static checker exempts them. The load job remains conditional on its real suite, not a substitute for load acceptance.
 
 CI pipeline: triggers `push` to the main branch, `pull_request`, a schedule once a week. The token has read-only permissions. Obsolete runs are cancelled. The runtime version is taken from the version file, dependencies are installed from the lock file, the cache is on. CI actions are pinned to a full commit SHA with the version in a comment, updates are sent by the dependency update bot.
 
 | job        | what it runs                           | why                                                                               |
 | ---------- | -------------------------------------- | --------------------------------------------------------------------------------- |
-| `gate`     | `gate`                                 | format, lint, types, documents, traceability, tests, coverage                     |
-| `e2e`      | `build`, then `e2e`                    | the built artifact, headers, accessibility. The report is saved on failure        |
+| `gate`     | commit range, hook checks, `inventory-check` and `gate-stage` | format, lint, types, documents, traceability, tests, coverage                     |
+| `e2e`      | `build`, then `e2e`                    | built artifact, headers and accessibility; no CI capture containing credentials        |
 | `audit`    | `audit`                                | dependency vulnerabilities, including on a schedule                               |
 | `secrets`  | `secrets`                              | secrets in history                                                                |
 | `mutation` | `mut` on pull requests                 | weak tests of pure modules                                                        |
 | `load`     | the load and resource tests of slice E | the performance budget, concurrency                                               |
 | `links`    | a check of links in documents          | broken links                                                                      |
-| `testhost` | `integration` on Debian and Rocky containers | a real sshd, systemd, sudo, `node_exporter`, Ansible (if in the image)      |
+| `testhost` | `integration` on Debian (required); Rocky remains manual | a real sshd, systemd, sudo, `node_exporter`, Ansible (if in the image)      |
+
+At this delivery boundary the eight required CI jobs are `gate`, `e2e`, `audit`, `secrets`, `mutation`, `links`, `load-readiness` and `testhost (debian)`. Only the separate `load` job is conditional. The owner deferred automatic Rocky Linux verification. Its existing fixture remains available on request via `make integration TESTHOST_FLAVOR=rocky`; passing the Debian job is not evidence for Rocky. No automatic release or deploy is enabled by these checks.
 
 Main branch protection (once, by hand): mandatory checks `gate`, `e2e`, `audit`, `secrets`, `mutation`; merging through a pull request even if there is a single developer; force push is forbidden.
 

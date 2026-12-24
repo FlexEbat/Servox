@@ -32,14 +32,14 @@ func (f failingTree) ReadFile(name string) ([]byte, error) {
 	return f.MapFS.ReadFile(name)
 }
 func TestS0B_1CLISurfacesReadAndSourceFailures(t *testing.T) {
-	tree := fstest.MapFS{"tech.en.md": {Data: []byte(spec)}, "example_test.go": {Data: []byte("package example")}}
+	tree := fstest.MapFS{"tech.md": {Data: []byte(spec)}, "example_test.go": {Data: []byte("package example")}}
 	tree["sub/marker"] = &fstest.MapFile{Data: []byte("fixture")}
 	for _, reason := range []string{"listing", "test", "module"} {
 		if e := run(failingTree{tree, reason}, nil, io.Discard); !errors.Is(e, fs.ErrPermission) {
 			t.Fatalf("%s: %v", reason, e)
 		}
 	}
-	if e := run(fstest.MapFS{"tech.en.md": {Data: []byte("not a specification")}}, nil, io.Discard); e == nil {
+	if e := run(fstest.MapFS{"tech.md": {Data: []byte("not a specification")}}, nil, io.Discard); e == nil {
 		t.Fatal("unreadable criteria treated as empty")
 	}
 }

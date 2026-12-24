@@ -41,7 +41,7 @@ func TestS0B_1CriteriaSections(t *testing.T) {
 }
 func TestS0B_1CriteriaCommand(t *testing.T) {
 	ss := "## 15. Stages\n### Slice 1: sample\n**Acceptance criteria:**\n1. check\n"
-	fs := fstest.MapFS{"linked_test.go": {Mode: fs.ModeSymlink, Data: []byte("outside.go")}, "tech.en.md": {Data: []byte(ss)}, "e2e/a.spec.ts": {Data: []byte("test('S1.1: sample',()=>{})")}, ".dev-data/sample_test.go": {Data: []byte("broken Go must not be read")}}
+	fs := fstest.MapFS{"linked_test.go": {Mode: fs.ModeSymlink, Data: []byte("outside.go")}, "tech.md": {Data: []byte(ss)}, "e2e/a.spec.ts": {Data: []byte("test('S1.1: sample',()=>{})")}, ".dev-data/sample_test.go": {Data: []byte("broken Go must not be read")}}
 	if e := run(fs, nil, io.Discard); e != nil {
 		t.Fatal(e)
 	}
@@ -146,7 +146,7 @@ func TestS0B_1RegistrationRegressions(t *testing.T) {
 			{"wrong signature", "a_test.go", `package p;func TestS0B_1(){}`, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				files := fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, tc.file: {Data: []byte(tc.code)}}
+				files := fstest.MapFS{"tech.md": {Data: []byte(ss)}, tc.file: {Data: []byte(tc.code)}}
 				err := run(files, nil, io.Discard)
 				if (err == nil) != tc.want {
 					t.Fatalf("registered=%t; checker returned %v", tc.want, err)
@@ -201,7 +201,7 @@ func TestS0B_1RegistrationRegressions(t *testing.T) {
 			{"conditional binding", `import {test as base} from "@playwright/test";const test=base.extend({})&&other;test("S0B.1",fn)`, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				files := fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, "e2e/example.spec.ts": {Data: []byte(tc.src)}}
+				files := fstest.MapFS{"tech.md": {Data: []byte(ss)}, "e2e/example.spec.ts": {Data: []byte(tc.src)}}
 				err := run(files, nil, io.Discard)
 				if (err == nil) != tc.want {
 					t.Fatalf("registered=%t; checker returned %v", tc.want, err)
@@ -213,7 +213,7 @@ func TestS0B_1RegistrationRegressions(t *testing.T) {
 		const fake = "package fixture;import \"testing\";func TestS0B_1Unregistered(t *testing.T) {}"
 		for _, path := range []string{"testdata/hidden_test.go", "internal/testdata/more/a_test.go", "_archive/a_test.go", "internal/_archive/a_test.go", "internal/.cache/a_test.go", "internal/_fake_test.go", "internal/.fake_test.go", "bin/generated_test.go", "web/node_modules/example/fixture_test.go", "web/dist/generated_test.go", "e2e/node_modules/fixture_test.go", "vendor/example/fixture_test.go", "e2e/test-results/sample_test.go", "e2e/playwright-report/fixture_test.go"} {
 			t.Run(path, func(t *testing.T) {
-				files := fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, path: {Data: []byte(fake)}}
+				files := fstest.MapFS{"tech.md": {Data: []byte(ss)}, path: {Data: []byte(fake)}}
 				if err := run(files, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "S0B.1") {
 					t.Fatalf("ignored by Go: %s: %v", path, err)
 				}
@@ -229,13 +229,13 @@ func TestS0B_1RegistrationRegressions(t *testing.T) {
 			if err != nil || (len(missing) == 0) != want {
 				t.Fatalf("unexpected pure frontend discovery: %s: %v %v", file, missing, err)
 			}
-			err = run(fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, file: {Data: []byte(ts)}}, nil, io.Discard)
+			err = run(fstest.MapFS{"tech.md": {Data: []byte(ss)}, file: {Data: []byte(ts)}}, nil, io.Discard)
 			if (err == nil) != want {
 				t.Fatalf("unexpected frontend CLI discovery: %s: %v", file, err)
 			}
 		}
 		for _, file := range []string{"internal/real_test.go", "ordinary/bin/real_test.go", "ordinary/coverage/real_test.go", "ordinary/dist/real_test.go", "binary/real_test.go"} {
-			files := fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, file: {Data: []byte(fake)}}
+			files := fstest.MapFS{"tech.md": {Data: []byte(ss)}, file: {Data: []byte(fake)}}
 			if err := run(files, nil, io.Discard); err != nil {
 				t.Fatal(err)
 			}
@@ -275,11 +275,11 @@ func TestS0B_1RegistrationRegressions(t *testing.T) {
 		if e != nil || !reflect.DeepEqual(m, []string{"S0B.1"}) {
 			t.Fatal(m, e)
 		}
-		files := fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, "sub/go.mod": {Data: []byte("module detached")}, "sub/x_test.go": {Data: []byte(src)}, "e2e/nested/go.mod": {Data: []byte("module alsoDetached")}, "e2e/nested/x_test.go": {Data: []byte(src)}}
+		files := fstest.MapFS{"tech.md": {Data: []byte(ss)}, "sub/go.mod": {Data: []byte("module detached")}, "sub/x_test.go": {Data: []byte(src)}, "e2e/nested/go.mod": {Data: []byte("module alsoDetached")}, "e2e/nested/x_test.go": {Data: []byte(src)}}
 		if e := run(files, nil, io.Discard); e == nil || !strings.Contains(e.Error(), "S0B.1") {
 			t.Fatal(e)
 		}
-		directoryOnly := fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, "sub/go.mod/marker": {}, "sub/visible_test.go": {Data: []byte(src)}}
+		directoryOnly := fstest.MapFS{"tech.md": {Data: []byte(ss)}, "sub/go.mod/marker": {}, "sub/visible_test.go": {Data: []byte(src)}}
 		if e := run(directoryOnly, nil, io.Discard); e != nil {
 			t.Fatal(e)
 		}
@@ -289,7 +289,7 @@ func TestS0B_1RegistrationRegressions(t *testing.T) {
 		}
 	})
 	t.Run("BUG-9 match the actual Playwright file discovery", func(t *testing.T) {
-		fs := fstest.MapFS{"tech.en.md": {Data: []byte(ss)}, "e2e/example.test.ts": {Data: []byte(`test("S0B.1",()=>{})`)}}
+		fs := fstest.MapFS{"tech.md": {Data: []byte(ss)}, "e2e/example.test.ts": {Data: []byte(`test("S0B.1",()=>{})`)}}
 		if run(fs, nil, io.Discard) == nil {
 			t.Fatal("uncollected e2e file satisfied criterion")
 		}
@@ -303,7 +303,7 @@ func TestS0B_1RegistrationRegressions(t *testing.T) {
 func TestS0B_1ExplicitStageDoesNotChangeFullTrace(t *testing.T) {
 	const plan = "## 15. Plan\n### Slice 0A: First\nAcceptance criteria\n1. A\n### Slice 0B: Second\nAcceptance criteria\n1. B\n### Slice 1: Future\nAcceptance criteria\n1. next\n2. manual (manual)\n3. ci (CI: next)\n"
 	const real = "import {test} from 'vitest'; test('S0A.1: original', () => {});test('S0B.1: second', () => {});"
-	files := fstest.MapFS{"tech.en.md": {Data: []byte(plan)}, "web/src/stage.test.ts": {Data: []byte(real)}}
+	files := fstest.MapFS{"tech.md": {Data: []byte(plan)}, "web/src/stage.test.ts": {Data: []byte(real)}}
 	var out strings.Builder
 	if err := run(files, []string{"-through", "0b"}, &out); err != nil || !strings.Contains(out.String(), "Through slice 0B") || !strings.Contains(out.String(), "1 later required") {
 		t.Fatalf("stage %q: %v", out.String(), err)

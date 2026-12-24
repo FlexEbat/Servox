@@ -20,7 +20,7 @@ cp lefthook.yml "$tmp/work/"
 cp scripts/staged.py "$tmp/work/scripts/"
 ln -s "$root/bin/tools/lefthook" "$tmp/work/bin/tools/lefthook"
 # Delegate the subject to the actual compiled command; use the actual docs
-# gate with deliberately missing tech.en.md so the fixture is reproducibly red.
+# gate with deliberately missing tech.md so the fixture is reproducibly red.
 go build -o "$tmp/subject" ./scripts/check-commit-msg
 go build -o "$tmp/docs" ./scripts/check-docs
 cat >"$tmp/work/Makefile" <<'EOF'
@@ -51,6 +51,6 @@ test -z "$(gofmt -l sample.go)"
 git restore --staged sample.go
 
 if git push -u origin main >"$tmp/push.log" 2>&1; then echo 'Red gate permitted push.' >&2; exit 1; fi
-grep -q 'source tech.en.md' "$tmp/push.log"
+grep -Fq 'source tech.md' "$tmp/push.log"
 if git --git-dir="$tmp/remote.git" rev-parse --verify refs/heads/main >/dev/null 2>&1; then echo 'Local bare remote changed.' >&2; exit 1; fi
 printf '%s\n' 'Git hooks: valid commit accepted, invalid subject and unformatted staged Go rejected, red push blocked; no remote refs changed.'

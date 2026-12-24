@@ -12,7 +12,7 @@ const src = "# Правила\n**Версия: v2** (2026-12-22)\n**Локали
 const eng = "# Specification\n**Version: v2** (2026-12-22)\n**Localization: enabled**\n## One\n### Two\n~~~text\n# not a heading\n~~~\n"
 
 func translated(s, v string) map[string]string {
-	return map[string]string{"ru": "<!-- i18n-source: tech.en.md sha256:" + SourceHash(s) + " -->\n" + v}
+	return map[string]string{"ru": "<!-- i18n-source: tech.md sha256:" + SourceHash(s) + " -->\n" + v}
 }
 func TestS0B_2Documents(t *testing.T) {
 	deferred := strings.Replace(src, "включена", "отложена", 1)
@@ -48,7 +48,7 @@ func TestS0B_2DocumentTree(t *testing.T) {
 		files fstest.MapFS
 		ok    bool
 	}{
-		{"missing source", fstest.MapFS{"tech.ru.md": {Data: []byte(eng)}}, false}, {"deferred", fstest.MapFS{"tech.en.md": {Data: []byte(strings.Replace(src, "включена", "отложена", 1))}}, true}, {"missing mirror", fstest.MapFS{"tech.en.md": {Data: []byte(src)}}, false}, {"pair", fstest.MapFS{"tech.en.md": {Data: []byte(src)}, "tech.ru.md": {Data: []byte(translated(src, eng)["ru"])}}, true}, {"bad mode", fstest.MapFS{"tech.en.md": {Data: []byte("x")}}, false},
+		{"missing source", fstest.MapFS{"tech.ru.md": {Data: []byte(eng)}}, false}, {"deferred", fstest.MapFS{"tech.md": {Data: []byte(strings.Replace(src, "включена", "отложена", 1))}}, true}, {"missing mirror", fstest.MapFS{"tech.md": {Data: []byte(src)}}, false}, {"pair", fstest.MapFS{"tech.md": {Data: []byte(src)}, "tech.ru.md": {Data: []byte(translated(src, eng)["ru"])}}, true}, {"bad mode", fstest.MapFS{"tech.md": {Data: []byte("x")}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if e := checkTree(tc.files); (e == nil) != tc.ok {
@@ -75,11 +75,11 @@ func TestS0B_2ShortFenceAndPunctuation(t *testing.T) {
 }
 
 func TestS0B_2OwnerApprovedEnglishOriginal(t *testing.T) {
-	files := fstest.MapFS{"tech.en.md": {Data: []byte(eng)}, "tech.ru.md": {Data: []byte(translated(eng, src)["ru"])}, "tech.md": {Data: []byte("historical path must not override the approved original")}}
+	files := fstest.MapFS{"tech.md": {Data: []byte(eng)}, "tech.ru.md": {Data: []byte(translated(eng, src)["ru"])}, "tech.en.md": {Data: []byte("a suffixed historical file cannot override the canonical source")}}
 	if e := checkTree(files); e != nil {
 		t.Fatal(e)
 	}
-	delete(files, "tech.en.md")
+	delete(files, "tech.md")
 	if e := checkTree(files); e == nil {
 		t.Fatal("unapproved fallback accepted")
 	}

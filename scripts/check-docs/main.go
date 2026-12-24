@@ -8,9 +8,9 @@ import (
 )
 
 func checkTree(files fs.FS) error {
-	src, e := fs.ReadFile(files, "tech.en.md")
+	src, e := fs.ReadFile(files, "tech.md")
 	if e != nil {
-		return fmt.Errorf("source tech.en.md: %w", e)
+		return fmt.Errorf("source tech.md: %w", e)
 	}
 	var tr map[string]string
 	d, e := parse(string(src))

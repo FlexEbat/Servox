@@ -47,8 +47,8 @@ test: web-build
 build: web-build
 	CGO_ENABLED=0 $(GO) build -trimpath -o "$(BUILD_OUTPUT)" ./cmd/servox
 
-# The owner designated the unchanged English file as this checkout's original.
-SPEC ?= tech.en.md
+# The canonical English project requirements are kept at the repository root.
+SPEC ?= tech.md
 THROUGH ?=
 MSG_FILE ?=
 TESTHOST_FLAVOR ?= debian

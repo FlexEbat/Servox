@@ -15,7 +15,7 @@ import (
 func run(files fs.FS, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("check-criteria", flag.ContinueOnError)
 	flags.SetOutput(out)
-	spec := flags.String("spec", "tech.en.md", "path to the source specification")
+	spec := flags.String("spec", "tech.md", "path to the source specification")
 	through := flags.String("through", "", "optional inclusive slice boundary; default checks the entire plan")
 	if e := flags.Parse(args); e != nil {
 		return e
