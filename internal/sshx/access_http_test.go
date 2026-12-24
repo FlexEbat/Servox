@@ -2,7 +2,9 @@ package sshx_test
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -32,7 +34,7 @@ import (
 // Exercise the actual API handler, real SQLite and one real signed exchange
 // against exclusively generated loopback fixtures, without mocks of SSH.
 func TestVerifiedAccessActualPanelHandler(t *testing.T) {
-	for _, mode := range []string{"pin", "access", "wrong pin", "wrong password"} {
+	for _, mode := range []string{"pin", "access", "wrong pin", "wrong password", "key list", "nonpreferred pin"} {
 		t.Run(mode, func(t *testing.T) {
 			l, e := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 			if e != nil {
@@ -50,6 +52,18 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 				t.Fatal("fixture signer")
 			}
 			fingerprint := ssh.FingerprintSHA256(key.PublicKey())
+			ecPrivate, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if e != nil {
+				t.Fatal("fixture EC key")
+			}
+			ec, e := ssh.NewSignerFromKey(ecPrivate)
+			if e != nil {
+				t.Fatal("fixture EC signer")
+			}
+			ecFingerprint := ssh.FingerprintSHA256(ec.PublicKey())
+			if mode == "nonpreferred pin" || mode == "key list" {
+				fingerprint = ecFingerprint
+			}
 			const canary = "synthetic-handler-only-credential"
 			var passwordCalls, channels atomic.Int32
 			server := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
@@ -60,24 +74,36 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 				return nil, errors.New("synthetic peer secret error")
 			}}
 			server.AddHostKey(key)
+			server.AddHostKey(ec)
+			if mode == "key list" {
+				server.AuthLogCallback = func(ssh.ConnMetadata, string, error) { passwordCalls.Add(1) }
+			}
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
-				raw, e := l.Accept()
-				if e != nil {
-					return
+				n := 1
+				if mode == "key list" {
+					n = 5
 				}
-				defer func() { _ = raw.Close() }()
-				_ = raw.SetDeadline(time.Now().Add(4 * time.Second))
-				c, ch, req, e := ssh.NewServerConn(raw, server)
-				if e != nil {
-					return
-				}
-				defer func() { _ = c.Close() }()
-				go ssh.DiscardRequests(req)
-				for channel := range ch {
-					channels.Add(1)
-					_ = channel.Reject(ssh.Prohibited, "fixture denies channels")
+				for range n {
+					raw, e := l.Accept()
+					if e != nil {
+						return
+					}
+					func() {
+						defer func() { _ = raw.Close() }()
+						_ = raw.SetDeadline(time.Now().Add(4 * time.Second))
+						c, ch, req, e := ssh.NewServerConn(raw, server)
+						if e != nil {
+							return
+						}
+						defer func() { _ = c.Close() }()
+						go ssh.DiscardRequests(req)
+						for channel := range ch {
+							channels.Add(1)
+							_ = channel.Reject(ssh.Prohibited, "fixture denies channels")
+						}
+					}()
 				}
 			}()
 			dir := filepath.Join(t.TempDir(), "state")
@@ -117,12 +143,16 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 				if e != nil {
 					return e
 				}
-				if mode != "pin" {
+				if mode != "pin" && mode != "nonpreferred pin" {
 					pin := fingerprint
 					if mode == "wrong pin" {
 						pin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 					}
-					if e = tx.AcceptHostKeyPin(v.ID, card.EndpointRevision, store.HostKeyPin{}, store.HostKeyPin{Fingerprint: pin, KeyType: "ssh-ed25519"}, now); e != nil {
+					kind := "ssh-ed25519"
+					if mode == "key list" {
+						kind = "ecdsa-sha2-nistp256"
+					}
+					if e = tx.AcceptHostKeyPin(v.ID, card.EndpointRevision, store.HostKeyPin{}, store.HostKeyPin{Fingerprint: pin, KeyType: kind}, now); e != nil {
 						return e
 					}
 					card, e = tx.InventoryDetail(v.ID)
@@ -134,10 +164,18 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 			}
 			path := "/api/v1/servers/" + strconv.FormatInt(card.ID, 10)
 			body := ""
-			if mode == "pin" {
+			switch mode {
+			case "key list":
+				path = "/api/v1/servers/hostkey-scan"
+				body = `{"server_id":"` + strconv.FormatInt(card.ID, 10) + `","endpoint_revision":"` + card.EndpointRevision + `"}`
+			case "pin", "nonpreferred pin":
 				path += "/hostkey/accept"
-				body = `{"endpoint_revision":"` + card.EndpointRevision + `","fingerprint":"` + fingerprint + `","key_type":"ssh-ed25519","previous_fingerprint":"","previous_key_type":""}`
-			} else {
+				kind := "ssh-ed25519"
+				if mode == "nonpreferred pin" {
+					kind = "ecdsa-sha2-nistp256"
+				}
+				body = `{"endpoint_revision":"` + card.EndpointRevision + `","fingerprint":"` + fingerprint + `","key_type":"` + kind + `","previous_fingerprint":"","previous_key_type":""}`
+			default:
 				path += "/verify-access"
 				body = `{"endpoint_revision":"` + card.EndpointRevision + `","username":"fixture","method":"password","password":"` + canary + `"}`
 			}
@@ -158,6 +196,18 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 			}
 			if w.Code != want {
 				t.Fatalf("expected fixed status %d, got %d", want, w.Code)
+			}
+			if mode == "key list" {
+				var result struct {
+					Fingerprint, KeyType string
+					Keys                 []struct {
+						Fingerprint string `json:"fingerprint"`
+						KeyType     string `json:"key_type"`
+					} `json:"keys"`
+				}
+				if e = json.Unmarshal(w.Body.Bytes(), &result); e != nil || len(result.Keys) != 2 || result.Fingerprint != ssh.FingerprintSHA256(key.PublicKey()) || result.Keys[0].KeyType != "ssh-ed25519" || result.Keys[1].KeyType != "ecdsa-sha2-nistp256" || result.Keys[1].Fingerprint != ecFingerprint {
+					t.Fatal("actual handler incomplete signed list")
+				}
 			}
 			if mode == "access" && !strings.Contains(w.Body.String(), `"verified":true`) {
 				t.Fatal("missing point-in-time proof")

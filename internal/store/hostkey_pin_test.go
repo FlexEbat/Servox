@@ -60,7 +60,7 @@ func TestHostKeyPinAtomicPublicationAndGuardedStatus(t *testing.T) {
 		if _, e = tx.ObserveHostKey(card.ID, v.EndpointRevision, "invalid", "ssh-ed25519"); !errors.Is(e, ErrInventoryConflict) {
 			t.Fatal("invalid proof accepted")
 		}
-		if e = tx.FlagHostKeyMismatch(card.ID, v.EndpointRevision); e != nil {
+		if _, e = tx.FlagHostKeyMismatch(card.ID, v.EndpointRevision); e != nil {
 			return e
 		}
 		if e = tx.RecordDNSOffline(card.ID, v.EndpointRevision); e != nil {
@@ -78,6 +78,30 @@ func TestHostKeyPinAtomicPublicationAndGuardedStatus(t *testing.T) {
 			t.Fatal("matching proof did not restore unknown")
 		}
 		return tx.ForgetInventoryServer(card.ID, "Pinned")
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestHostKeyListRejectsInvalidProofShape(t *testing.T) {
+	db := newStore(t)
+	e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+		v, e := tx.SaveInventoryServer(0, validate.ServerInput{Name: "Fixture", Host: "127.0.0.1", Port: 2222}, nil, time.Now())
+		if e != nil {
+			return e
+		}
+		rec, e := tx.InventoryDetail(v.ID)
+		if e != nil {
+			return e
+		}
+		proof := HostKeyPin{Fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", KeyType: "ssh-ed25519"}
+		for _, list := range [][]HostKeyPin{nil, make([]HostKeyPin, 6), {proof, proof}} {
+			if changed, e := tx.ObserveHostKeys(v.ID, rec.EndpointRevision, list); changed || !errors.Is(e, ErrInventoryConflict) {
+				t.Fatal("invalid proof shape accepted")
+			}
+		}
+		return nil
 	})
 	if e != nil {
 		t.Fatal(e)

@@ -17,6 +17,14 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func inspectOne(ctx context.Context, i *Inspector, target netip.AddrPort, kind string) (HostKey, error) {
+	keys, e := i.InspectKeys(ctx, target, kind, permittedProbe)
+	if e != nil {
+		return HostKey{}, e
+	}
+	return keys[0], nil
+}
+
 func localProbeListener(t *testing.T) (net.Listener, netip.AddrPort) {
 	t.Helper()
 	l, e := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
@@ -69,7 +77,7 @@ func TestHostKeyInspectionStopsBeforeAuthentication(t *testing.T) {
 	input := []netip.AddrPort{target}
 	checker := NewInspector(input)
 	input[0] = netip.MustParseAddrPort("127.0.0.1:1")
-	res, e := checker.Inspect(t.Context(), target)
+	res, e := inspectOne(t.Context(), checker, target, ssh.KeyAlgoED25519)
 	if e != nil || res.KeyType != ssh.KeyAlgoED25519 || res.Fingerprint != ssh.FingerprintSHA256(key.PublicKey()) {
 		t.Fatalf("host key proof did not complete: %v", e)
 	}
@@ -81,7 +89,7 @@ func TestHostKeyInspectionStopsBeforeAuthentication(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("handshake did not close")
 	}
-	if _, e = checker.Inspect(t.Context(), target); !errors.Is(e, ErrHostKeyBusy) {
+	if _, e = inspectOne(t.Context(), checker, target, ssh.KeyAlgoED25519); !errors.Is(e, ErrHostKeyBusy) {
 		t.Fatal("cooldown not enforced")
 	}
 }
@@ -92,20 +100,20 @@ func TestHostKeyDeniesAndBoundsInspection(t *testing.T) {
 	var absent *Inspector
 	for _, c := range []*Inspector{absent, NewInspector(nil), NewInspector([]netip.AddrPort{other, unsafe})} {
 		for _, v := range []netip.AddrPort{target, unsafe} {
-			if _, e := c.Inspect(t.Context(), v); !errors.Is(e, ErrHostKeyDenied) {
+			if _, e := inspectOne(t.Context(), c, v, ssh.KeyAlgoED25519); !errors.Is(e, ErrHostKeyDenied) {
 				t.Fatal("unapproved endpoint accepted")
 			}
 		}
 	}
 	c := NewInspector([]netip.AddrPort{target})
 	c.mu.Lock()
-	if _, e := c.Inspect(t.Context(), target); !errors.Is(e, ErrHostKeyBusy) {
+	if _, e := inspectOne(t.Context(), c, target, ssh.KeyAlgoED25519); !errors.Is(e, ErrHostKeyBusy) {
 		t.Error("parallel inspection accepted")
 	}
 	c.mu.Unlock()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, e := c.Inspect(ctx, target); !errors.Is(e, ErrHostKeyCheck) {
+	if _, e := inspectOne(ctx, c, target, ssh.KeyAlgoED25519); !errors.Is(e, ErrHostKeyCheck) {
 		t.Error("canceled inspection not rejected")
 	}
 }
@@ -122,7 +130,7 @@ func TestHostKeyHandshakeFailureIsRedacted(t *testing.T) {
 		_, _ = raw.Write([]byte("forbidden fixture peer text\r\n"))
 	}()
 	c := NewInspector([]netip.AddrPort{target})
-	if got, e := c.Inspect(t.Context(), target); got != (HostKey{}) || e != ErrHostKeyCheck {
+	if got, e := inspectOne(t.Context(), c, target, ssh.KeyAlgoED25519); got != (HostKey{}) || e != ErrHostKeyCheck {
 		t.Fatal("peer error was reflected")
 	}
 	<-ended
@@ -155,7 +163,7 @@ func TestHostKeyHandshakeCancellation(t *testing.T) {
 		}
 	}()
 	c := NewInspector([]netip.AddrPort{target})
-	if got, e := c.Inspect(ctx, target); got != (HostKey{}) || e != ErrHostKeyCheck {
+	if got, e := inspectOne(ctx, c, target, ssh.KeyAlgoED25519); got != (HostKey{}) || e != ErrHostKeyCheck {
 		t.Fatal("canceled handshake did not fail closed")
 	}
 }
@@ -191,7 +199,7 @@ func TestHostKeyECDSAFallback(t *testing.T) {
 		}
 		ended <- e != nil
 	}()
-	result, e := NewInspector([]netip.AddrPort{target}).Inspect(t.Context(), target)
+	result, e := inspectOne(t.Context(), NewInspector([]netip.AddrPort{target}), target, ssh.KeyAlgoECDSA256)
 	if e != nil || result.KeyType != ssh.KeyAlgoECDSA256 || result.Fingerprint != ssh.FingerprintSHA256(key.PublicKey()) {
 		t.Fatal("ECDSA fixture proof failed", e)
 	}

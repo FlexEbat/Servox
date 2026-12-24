@@ -54,7 +54,7 @@ func TestInventoryHostKeyIPv6SyntheticIntegration(t *testing.T) {
 		}
 		ended <- e != nil
 	}()
-	got, e := NewInspector([]netip.AddrPort{target}).Inspect(t.Context(), target)
+	got, e := inspectOne(t.Context(), NewInspector([]netip.AddrPort{target}), target, ssh.KeyAlgoED25519)
 	if e != nil || got.KeyType != ssh.KeyAlgoED25519 || got.Fingerprint != ssh.FingerprintSHA256(key.PublicKey()) {
 		t.Fatal("IPv6 signed key exchange failed")
 	}

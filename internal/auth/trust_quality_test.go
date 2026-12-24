@@ -111,7 +111,8 @@ func TestHostKeyTrustTerminalStoreFailures(t *testing.T) {
 					if e != nil {
 						return e
 					}
-					return tx.FlagHostKeyMismatch(card.ID, v.EndpointRevision)
+					_, e = tx.FlagHostKeyMismatch(card.ID, v.EndpointRevision)
+					return e
 				})
 				status = "host_key_mismatch"
 			}

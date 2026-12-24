@@ -23,12 +23,19 @@ type syntheticInspection struct {
 }
 
 func (s *syntheticInspection) Allowed(p netip.AddrPort) bool { return p == s.target || p == s.second }
-func (s *syntheticInspection) Inspect(_ context.Context, p netip.AddrPort) (sshx.HostKey, error) {
+func (s *syntheticInspection) InspectKeys(ctx context.Context, p netip.AddrPort, _ string, before func(context.Context) error) ([]sshx.HostKey, error) {
+	if e := before(ctx); e != nil {
+		return nil, e
+	}
 	s.calls++
 	if p != s.target {
 		panic("different endpoint reached fixture")
 	}
-	return s.run()
+	key, e := s.run()
+	if e != nil {
+		return nil, e
+	}
+	return []sshx.HostKey{key}, nil
 }
 func hostKeyCard(l *lab, host string, port int) store.InventoryServer {
 	l.t.Helper()
@@ -60,12 +67,12 @@ func TestHostKeyAuthorizedSingleSelectionAndAudit(t *testing.T) {
 	l := fixture(t)
 	_, session := elevated(l)
 	card := hostKeyCard(l, "127.0.0.1", 12222)
-	result := sshx.HostKey{Fingerprint: "SHA256:fixture-public-digest", KeyType: "ssh-ed25519"}
+	result := pinProof('f')
 	p := &syntheticInspection{target: netip.MustParseAddrPort("127.0.0.1:12222"), run: func() (sshx.HostKey, error) { return result, nil }}
 	l.hostKeys = p
 	ctx := AuditContext(t.Context(), "server.hostkey_check", "", "192.0.2.1")
 	r, e := l.CheckHostKey(ctx, session, func() (Input, error) { return keyInput(l, card.ID), nil })
-	if e != nil || r.Data != result || p.calls != 1 {
+	if e != nil || r.Data.(hostKeyList).HostKey != result || p.calls != 1 {
 		t.Fatal("host inspection", e, p.calls)
 	}
 	events, n, e := l.db.ListAudit(ctx, audit.Filter{Action: "server.hostkey_check"}, store.Page{Limit: 10})
@@ -159,7 +166,7 @@ func TestHostKeyRechecksAuthorizationAndSelectedCard(t *testing.T) {
 						return nil
 					}
 				})
-				return sshx.HostKey{Fingerprint: "SHA256:fixture-public-digest", KeyType: "ssh-ed25519"}, nil
+				return pinProof('f'), nil
 			}
 			if change == "step before body" {
 				l.clock.Advance(10 * time.Minute)
@@ -242,7 +249,7 @@ func TestHostKeyRevisionBindsExplicitEndpointAndAudit(t *testing.T) {
 		})
 		target := netip.MustParseAddrPort("127.0.0.2:12223")
 		p := &syntheticInspection{target: target, second: netip.MustParseAddrPort("127.0.0.1:12222"), run: func() (sshx.HostKey, error) {
-			return sshx.HostKey{Fingerprint: "SHA256:fixture-digest", KeyType: "ssh-ed25519"}, nil
+			return pinProof('f'), nil
 		}}
 		l.hostKeys = p
 		ctx := AuditContext(t.Context(), "server.hostkey_check", "", "192.0.2.1")
