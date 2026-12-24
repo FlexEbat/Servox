@@ -110,6 +110,43 @@ func scanInventoryRow(row scanner, detail *InventoryDetail) (InventoryServer, er
 	}
 	return s, nil
 }
+
+// Only the detail route reads the narrow historical fields. Raw diagnostics,
+// credential data and live connectivity never belong to this projection.
+func (t *AuthTx) InventoryDetail(id int64) (InventoryDetail, error) {
+	var v InventoryDetail
+	rec, e := scanInventoryRow(t.db.QueryRowContext(t.ctx, inventoryDetailColumns+" WHERE s.id=?", id), &v)
+	if e != nil {
+		return InventoryDetail{}, e
+	}
+	v.InventoryServer = rec
+	v.RecordedFacts.OSID = validate.RecordedFact("os_id", v.RecordedFacts.OSID)
+	v.RecordedFacts.OSVersion = validate.RecordedFact("os_version", v.RecordedFacts.OSVersion)
+	v.RecordedFacts.Kernel = validate.RecordedFact("kernel", v.RecordedFacts.Kernel)
+	v.RecordedFacts.Arch = validate.RecordedFact("arch", v.RecordedFacts.Arch)
+	return v, nil
+}
+
+// Unlike the display projection, return the original address; stripping a
+// hidden character must never turn a stored invalid host into a dial target.
+func (t *AuthTx) InventoryHostKeyTarget(id int64) (HostKeyTarget, error) {
+	var v HostKeyTarget
+	var name, created, updated string
+	var local bool
+	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,("+localInventoryRow+") FROM server s WHERE s.id=?", id).Scan(&name, &v.Host, &v.Port, &created, &updated, &local)
+	if errors.Is(e, sql.ErrNoRows) {
+		return HostKeyTarget{}, ErrInventoryNotFound
+	}
+	if e != nil {
+		return HostKeyTarget{}, e
+	}
+	if !local {
+		return HostKeyTarget{}, ErrInventoryConflict
+	}
+	v.Revision = endpointRevision(id, name, v.Host, v.Port, created, updated)
+	return v, nil
+}
+
 func (t *AuthTx) InventoryServer(id int64) (InventoryServer, error) {
 	return scanInventory(t.db.QueryRowContext(t.ctx, inventoryColumns+" WHERE s.id=?", id))
 }
