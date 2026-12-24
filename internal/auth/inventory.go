@@ -16,7 +16,7 @@ func InventoryRole(op string) store.Role {
 		return store.RoleViewer
 	case "servers.maintenance":
 		return store.RoleOperator
-	case "groups.create", "groups.patch", "groups.delete", "servers.create", "servers.patch", "servers.forget", "servers.hostkey", "servers.hostkey.accept", "servers.access.verify":
+	case "groups.create", "groups.patch", "groups.delete", "servers.create", "servers.patch", "servers.forget", "servers.hostkey", "servers.hostkey.accept", "servers.access.verify", "servers.service-key.get", "servers.service-key.issue", "servers.service-key.discard":
 		return store.RoleAdmin
 	default:
 		return ""

@@ -39,7 +39,8 @@ type InventoryFilter struct {
 
 // A marker issued in the creating transaction distinguishes a deliberately
 // offline card from an existing managed row, even when both are "unknown".
-// Check for operational state using existence only; never load credentials.
+// Check operational dependencies and the explicit inactive draft shape in SQL;
+// never load private key material into the catalog projection.
 const localInventoryRow = `(EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.card.'||s.id AND m.value='v1')
  AND s.host_key_fingerprint='' AND s.host_key_type='' AND s.host_key_pinned_at='' AND s.status IN ('offline','unknown')
  OR EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.card.'||s.id AND m.value='v2')
@@ -49,7 +50,11 @@ const localInventoryRow = `(EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.c
  AND s.jump_server_id IS NULL
  AND s.os_id='' AND s.os_version='' AND s.kernel='' AND s.arch=''
  AND (s.last_error='' OR (s.status='host_key_mismatch' AND s.last_error='host_key_mismatch') OR (s.status='offline' AND s.last_error='dns_unreachable')) AND s.last_seen_at=''
- AND NOT EXISTS(SELECT 1 FROM server_credential c WHERE c.server_id=s.id)
+ AND ((NOT EXISTS(SELECT 1 FROM server_credential c WHERE c.server_id=s.id)
+  AND NOT EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id))
+ OR (s.host_key_fingerprint<>'' AND EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id AND m.value='local-v1')
+  AND EXISTS(SELECT 1 FROM server_credential c WHERE c.server_id=s.id AND c.rotate_after='' AND c.prev_public_key=''
+    AND servox_service_key_public_valid(c.public_key,c.created_at)=1 AND length(c.private_key_enc)=99 AND substr(c.private_key_enc,1,3)='v1:' AND substr(c.private_key_enc,4) NOT GLOB '*[^A-Za-z0-9+/]*')))
  AND NOT EXISTS(SELECT 1 FROM server b WHERE b.jump_server_id=s.id)
  AND NOT EXISTS(SELECT 1 FROM host_check h WHERE h.server_id=s.id)
  AND NOT EXISTS(SELECT 1 FROM docker_state d WHERE d.server_id=s.id)
@@ -146,9 +151,9 @@ func (t *AuthTx) InventoryDetail(id int64) (InventoryDetail, error) {
 // hidden character must never turn a stored invalid host into a dial target.
 func (t *AuthTx) InventoryHostKeyTarget(id int64) (HostKeyTarget, error) {
 	var v HostKeyTarget
-	var name, created, updated string
+	var created string
 	var local bool
-	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at,("+localInventoryRow+") FROM server s WHERE s.id=?", id).Scan(&name, &v.Host, &v.Port, &created, &updated, &v.Pin.Fingerprint, &v.Pin.KeyType, &v.Pin.PinnedAt, &local)
+	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at,("+localInventoryRow+"),s.status,EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id) FROM server s WHERE s.id=?", id).Scan(&v.Name, &v.Host, &v.Port, &created, &v.UpdatedAt, &v.Pin.Fingerprint, &v.Pin.KeyType, &v.Pin.PinnedAt, &local, &v.Status, &v.HasDraft)
 	if errors.Is(e, sql.ErrNoRows) {
 		return HostKeyTarget{}, ErrInventoryNotFound
 	}
@@ -158,8 +163,16 @@ func (t *AuthTx) InventoryHostKeyTarget(id int64) (HostKeyTarget, error) {
 	if !local || !validPin(v.Pin) {
 		return HostKeyTarget{}, ErrInventoryConflict
 	}
-	v.Revision = endpointRevision(id, name, v.Host, v.Port, created, updated, v.Pin)
+	v.Revision = endpointRevision(id, v.Name, v.Host, v.Port, created, v.UpdatedAt, v.Pin)
 	return v, nil
+}
+
+// InventoryCardExists resolves an already committed numeric card for an
+// authorized failure audit, without projecting any card or credential fields.
+func (t *AuthTx) InventoryCardExists(id int64) (bool, error) {
+	var exists bool
+	e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server WHERE id=?)", id).Scan(&exists)
+	return exists, e
 }
 
 func (t *AuthTx) InventoryServer(id int64) (InventoryServer, error) {
@@ -186,13 +199,20 @@ func (t *AuthTx) InventoryServers(f InventoryFilter, p Page) ([]InventoryServer,
 	}
 	return items, n, rows.Err()
 }
-func (t *AuthTx) editableInventory(id int64) (InventoryServer, error) {
-	s, e := t.InventoryServer(id)
-	if e == nil && !s.InventoryOnly {
-		return s, ErrInventoryConflict
+
+// A local revision may not be reused, even when two explicit operations
+// share a clock tick or the wall clock moves backwards.
+func nextInventoryTimestamp(previous string, now time.Time) (string, error) {
+	updated, e := time.Parse(time.RFC3339Nano, previous)
+	if e != nil {
+		return "", ErrInventoryConflict
 	}
-	return s, e
+	if !now.After(updated) {
+		now = updated.Add(time.Nanosecond)
+	}
+	return stamp(now), nil
 }
+
 func (t *AuthTx) SaveInventoryServer(id int64, in validate.ServerInput, group *int64, now time.Time) (InventoryServer, error) {
 	var zero InventoryServer
 	var old HostKeyTarget
@@ -227,6 +247,13 @@ func (t *AuthTx) SaveInventoryServer(id int64, in validate.ServerInput, group *i
 		}
 	}
 	at := stamp(now)
+	if id != 0 {
+		var e error
+		at, e = nextInventoryTimestamp(old.UpdatedAt, now)
+		if e != nil {
+			return zero, e
+		}
+	}
 	if id == 0 {
 		e := t.db.QueryRowContext(t.ctx, `INSERT INTO server(name,host,port,group_id,country,description,status,last_error,privilege_mode,jump_server_id,host_key_type,host_key_fingerprint,host_key_pinned_at,os_id,os_version,kernel,arch,exporter_state,exporter_version,terminal_enabled,maintenance_until,last_seen_at,created_at,updated_at)
   VALUES(?,?,?,?,?,?,'unknown','','none',NULL,'','','','','','','','none','',0,'','',?,?) RETURNING id`, m.Name, m.Host, m.Port, group, m.Country, m.Description, at, at).Scan(&id)
@@ -252,10 +279,15 @@ func (t *AuthTx) SaveInventoryServer(id int64, in validate.ServerInput, group *i
 	return t.InventoryServer(id)
 }
 func (t *AuthTx) SetInventoryMaintenance(id int64, until string, now time.Time) (InventoryServer, error) {
-	if _, e := t.editableInventory(id); e != nil {
+	row, e := t.InventoryHostKeyTarget(id)
+	if e != nil {
 		return InventoryServer{}, e
 	}
-	if e := t.exec("UPDATE server SET maintenance_until=?,updated_at=? WHERE id=?", until, stamp(now), id); e != nil {
+	updated, e := nextInventoryTimestamp(row.UpdatedAt, now)
+	if e != nil {
+		return InventoryServer{}, e
+	}
+	if e := t.exec("UPDATE server SET maintenance_until=?,updated_at=? WHERE id=?", until, updated, id); e != nil {
 		return InventoryServer{}, e
 	}
 	return t.InventoryServer(id)
@@ -278,6 +310,12 @@ func (t *AuthTx) ForgetInventoryServer(id int64, confirmed string) error {
 	if !s.InventoryOnly {
 		return ErrInventoryConflict
 	}
+	// The canonical target SELECT validates the same public wire/date and
+	// inactive marker/credential shape used by the projection. This transaction
+	// owns the committed snapshot; forgetting needs no second public-key read.
+	if _, e = t.InventoryHostKeyTarget(id); e != nil {
+		return e
+	}
 	var busy bool
 	if e = t.db.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM job_run WHERE server_id=?1 AND status IN ('queued','running','unknown'))
  OR EXISTS(SELECT 1 FROM terminal_session WHERE server_id=?1 AND ended_at='') OR EXISTS(SELECT 1 FROM alert WHERE server_id=?1 AND state='firing')`, id).Scan(&busy); e != nil {
@@ -286,7 +324,7 @@ func (t *AuthTx) ForgetInventoryServer(id int64, confirmed string) error {
 	if busy {
 		return ErrInventoryBusy
 	}
-	if e = t.exec("DELETE FROM meta WHERE key=?", "inventory.card."+strconv.FormatInt(id, 10)); e != nil {
+	if e = t.exec("DELETE FROM meta WHERE key IN (?,?)", "inventory.card."+strconv.FormatInt(id, 10), serviceKeyMarker(id)); e != nil {
 		return e
 	}
 	// Completed job/terminal records retain their immutable server_name; their

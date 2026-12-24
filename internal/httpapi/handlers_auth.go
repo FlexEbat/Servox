@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"servox/internal/auth"
+	"servox/internal/config"
 	"servox/internal/store"
 	"slices"
 	"strconv"
@@ -294,6 +296,16 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 			} else {
 				result, e = s.VerifyServerAccess(ctx, readCookie(r, "servox_session", secure), input)
 			}
+		} else if rt.op == "servers.service-key.get" || rt.op == "servers.service-key.issue" || rt.op == "servers.service-key.discard" {
+			allowed := credentialTransport(r, o)
+			if rt.op == "servers.service-key.get" {
+				allowed = serviceKeyReadTransport(r, o)
+			}
+			if !allowed {
+				e = &auth.Fault{Status: 403, Code: "forbidden"}
+			} else {
+				result, e = s.Protected(ctx, readCookie(r, "servox_session", secure), rt.op, input)
+			}
 		} else if rt.op == "settings.oidc.test" {
 			result, e = s.TestOIDC(ctx, readCookie(r, "servox_session", secure), input)
 		} else {
@@ -353,4 +365,41 @@ func deliverAuth(w http.ResponseWriter, op string, result auth.Result, secure bo
 func credentialTransport(r *http.Request, o Options) bool {
 	claims := r.Header.Values("X-Forwarded-Proto")
 	return r.TLS != nil || o.BehindProxy && trustedPeer(r.RemoteAddr, o.TrustedProxies) && len(claims) == 1 && strings.EqualFold(claims[0], "https")
+}
+
+// Draft public metadata must be verifiable in a secure browser context.
+// The sole HTTP exception is direct loopback: both the actual TCP peer and
+// the canonical origin must be loopback, without proxy configuration or
+// forwarding claims. A Host header alone cannot establish local access.
+func serviceKeyReadTransport(r *http.Request, o Options) bool {
+	if credentialTransport(r, o) {
+		return true
+	}
+	if o.BehindProxy {
+		return false
+	}
+	for name := range r.Header {
+		h := strings.ToLower(name)
+		if h == "forwarded" || strings.HasPrefix(h, "x-forwarded-") || h == "via" || h == "x-real-ip" {
+			return false
+		}
+	}
+	peer, e := netip.ParseAddrPort(r.RemoteAddr)
+	if e != nil || peer.Addr().Zone() != "" || !peer.Addr().Unmap().IsLoopback() {
+		return false
+	}
+	origin, ok := config.CanonicalOrigin("http://" + r.Host)
+	if !ok || o.BaseURL != "" && o.BaseURL != origin {
+		return false
+	}
+	host := strings.TrimPrefix(origin, "http://")
+	if h, _, e := net.SplitHostPort(host); e == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip, e := netip.ParseAddr(host)
+	return e == nil && ip.Zone() == "" && !ip.Is4In6() && ip.IsLoopback()
 }

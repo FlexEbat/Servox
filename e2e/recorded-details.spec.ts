@@ -21,6 +21,21 @@ const keys = [
 ];
 const proof = (list = keys.slice(0, 1)) => ({ ...list[0], keys: list });
 
+const servicePublic =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+const serviceFingerprint = "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA";
+const absentService = {
+  state: "absent",
+  public_key: "",
+  fingerprint: "",
+  created_at: "",
+};
+const localService = {
+  state: "local_only",
+  public_key: servicePublic,
+  fingerprint: serviceFingerprint,
+  created_at: "2026-02-01T10:00:00Z",
+};
 const firstRevision = "a".repeat(64),
   nextRevision = "b".repeat(64);
 const facts = {
@@ -47,12 +62,18 @@ async function stub(
     authFailure?: boolean;
     hostKey?: unknown;
     secure?: boolean;
+    insecure?: boolean;
     topology?: unknown;
     recordedStatus?: string;
+    serviceKey?: unknown;
   } = {},
 ) {
   const localRoot = fixtureEnv("PW_SERVOX_MAIN");
-  const root = opts.secure ? "https://panel.example.invalid" : localRoot;
+  const root = opts.secure
+    ? "https://panel.example.invalid"
+    : opts.insecure
+      ? "http://panel.invalid"
+      : localRoot;
   const state = {
     foreign: 0,
     unexpected: 0,
@@ -61,6 +82,10 @@ async function stub(
     fresh: !!opts.fresh,
     authFails: !!opts.authFailure,
     hostKey: (opts.hostKey ?? emptyPin) as unknown,
+    serviceKey: (opts.serviceKey ?? absentService) as unknown,
+    serviceReads: 0,
+    serviceWrites: [] as { method: string; body: unknown; noBearer: boolean }[],
+    serviceReply: null as KeyReply | null,
     accepts: [] as { body: unknown; noBearer: boolean }[],
     acceptReply: null as KeyReply | null,
     verifications: [] as { body: unknown; noBearer: boolean }[],
@@ -96,8 +121,8 @@ async function stub(
     if (new URL(r.request().url()).origin !== root) {
       state.foreign++;
       await r.abort();
-    } else if (opts.secure) {
-      // Fulfill a virtual HTTPS origin exclusively from the existing local SPA fixture; never visit or resolve the synthetic host.
+    } else if (opts.secure || opts.insecure) {
+      // Fulfill virtual test origins only from the local SPA fixture; never visit or resolve a synthetic host.
       const u = new URL(r.request().url()),
         response = await r.fetch({
           url: localRoot + u.pathname + u.search,
@@ -172,6 +197,37 @@ async function stub(
       });
       if (state.verifyReply) return state.verifyReply(r);
       return r.fulfill({ json: { verified: true } });
+    }
+    if (
+      path === "/servers/41/service-key" ||
+      path === "/servers/42/service-key"
+    ) {
+      if (m === "GET") {
+        state.serviceReads++;
+        if (state.serviceReply) return state.serviceReply(r);
+        return r.fulfill({
+          json: {
+            ...(state.serviceKey as object),
+            endpoint_revision: state.endpointRevision,
+          },
+        });
+      }
+      state.serviceWrites.push({
+        method: m,
+        body: req.postDataJSON(),
+        noBearer: !req.headers().authorization,
+      });
+      if (state.serviceReply) return state.serviceReply(r);
+      if (req.postDataJSON().endpoint_revision !== state.endpointRevision)
+        return fail(r, 409, "conflict_state");
+      state.serviceKey = m === "POST" ? localService : absentService;
+      state.endpointRevision = m === "POST" ? nextRevision : "c".repeat(64);
+      return r.fulfill({
+        json: {
+          ...(state.serviceKey as object),
+          endpoint_revision: state.endpointRevision,
+        },
+      });
     }
     if (path === "/servers/41/hostkey/accept" && m === "POST") {
       const body = req.postDataJSON();
@@ -1273,4 +1329,391 @@ test("Incomplete or malformed key projections and a stale card discard the entir
   expect(f.state.accepts).toEqual([]);
   expect(f.state.foreign).toBe(0);
   expect(f.state.unexpected).toBe(0);
+});
+
+const serviceTab = (page: Page) => tab(page, "Локальная заготовка ключа");
+const serviceLoad = (page: Page) =>
+  page.getByRole("button", { name: "Загрузить заготовку", exact: true });
+const serviceCreate = (page: Page) =>
+  page.getByRole("button", {
+    name: "Создать локальную заготовку",
+    exact: true,
+  });
+const serviceDiscard = (page: Page) =>
+  page.getByRole("button", {
+    name: "Удалить локальную заготовку",
+    exact: true,
+  });
+
+test("The HTTPS administrator explicitly issues and discards a local-only draft using exact confirmations and refreshed revisions", async ({
+  page,
+}) => {
+  const f = await stub(page, { secure: true, fresh: true, hostKey: olderPin });
+  await page.goto(f.root + "/servers/41");
+  await serviceTab(page).click();
+  expect(f.state.serviceReads).toBe(0);
+  await serviceLoad(page).click();
+  await expect(
+    page.getByText("Локальная заготовка отсутствует.", { exact: true }),
+  ).toBeVisible();
+  expect(f.state.serviceReads).toBe(1);
+  await serviceCreate(page).click();
+  const issue = page.getByRole("dialog", {
+    name: "Создать локальную заготовку",
+    exact: true,
+  });
+  const name = issue.getByLabel("Точное название карточки", { exact: true }),
+    create = issue.getByRole("button", {
+      name: "Создать заготовку",
+      exact: true,
+    });
+  await expect(name).toHaveValue("");
+  await expect(create).toBeDisabled();
+  await name.fill("Локальный образец ");
+  await expect(create).toBeDisabled();
+  expect(f.state.serviceWrites).toEqual([]);
+  await name.fill("Локальный образец");
+  await create.click();
+  await expect.poll(() => f.state.serviceWrites.length).toBe(1);
+  expect(f.state.serviceWrites[0]).toEqual({
+    method: "POST",
+    body: {
+      endpoint_revision: firstRevision,
+      confirm_name: "Локальный образец",
+    },
+    noBearer: true,
+  });
+  await expect.poll(() => f.state.details).toBe(2);
+  await expect(serviceTab(page)).toHaveAttribute("aria-selected", "true");
+  await expect(issue).toBeHidden();
+  await expect(
+    page.getByText("Локальная заготовка создана.", { exact: true }),
+  ).toBeVisible();
+  expect(f.state.details).toBe(2);
+  expect(f.state.serviceReads).toBe(1);
+  expect(f.state.serviceWrites).toEqual([
+    {
+      method: "POST",
+      body: {
+        endpoint_revision: firstRevision,
+        confirm_name: "Локальный образец",
+      },
+      noBearer: true,
+    },
+  ]);
+  await serviceLoad(page).click();
+  await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(serviceFingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "Локальная заготовка ключа, не установлена и не проверена на узле.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 780 });
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await serviceDiscard(page).click();
+  const discard = page.getByRole("dialog", {
+    name: "Удалить локальную заготовку",
+    exact: true,
+  });
+  const discardName = discard.getByLabel("Точное название карточки", {
+      exact: true,
+    }),
+    digest = discard.getByLabel("Точный отпечаток заготовки SHA256", {
+      exact: true,
+    }),
+    remove = discard.getByRole("button", {
+      name: "Удалить заготовку",
+      exact: true,
+    });
+  await expect(digest).toHaveValue("");
+  await discardName.fill("Локальный образец");
+  await digest.fill(serviceFingerprint.slice(0, -1));
+  await expect(remove).toBeDisabled();
+  await digest.fill(serviceFingerprint);
+  await accessibility(page);
+  expect(
+    await discard.evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+  ).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(discard).toBeHidden();
+  await expect(serviceDiscard(page)).toBeFocused();
+  expect(f.state.serviceWrites).toHaveLength(1);
+  await serviceDiscard(page).click();
+  await expect(discardName).toHaveValue("");
+  await expect(digest).toHaveValue("");
+  await discardName.fill("Локальный образец");
+  await digest.fill(serviceFingerprint);
+  await remove.click();
+  await expect(discard).toBeHidden();
+  await expect(
+    page.getByText("Локальная заготовка удалена.", { exact: true }),
+  ).toBeVisible();
+  expect(f.state.details).toBe(3);
+  expect(f.state.serviceWrites).toEqual([
+    {
+      method: "POST",
+      body: {
+        endpoint_revision: firstRevision,
+        confirm_name: "Локальный образец",
+      },
+      noBearer: true,
+    },
+    {
+      method: "DELETE",
+      body: {
+        endpoint_revision: nextRevision,
+        confirm_name: "Локальный образец",
+        expected_fingerprint: serviceFingerprint,
+      },
+      noBearer: true,
+    },
+  ]);
+  await serviceLoad(page).click();
+  await expect(
+    page.getByText("Локальная заготовка отсутствует.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(servicePublic, { exact: true })).toHaveCount(0);
+  expect(f.state.calls).toEqual([]);
+  expect(f.state.verifications).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("Service draft metadata is admin-only and HTTP never offers creation or deletion", async ({
+  page,
+}) => {
+  const http = await stub(page, {
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: localService,
+  });
+  await page.goto(http.root + "/servers/41");
+  expect(
+    await page.evaluate(() => ({
+      secure: window.isSecureContext,
+      digest: typeof globalThis.crypto?.subtle?.digest === "function",
+    })),
+  ).toEqual({ secure: true, digest: true });
+  await serviceTab(page).click();
+  await serviceLoad(page).click();
+  await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      "Создание и удаление заготовки доступны только через HTTPS.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(serviceCreate(page)).toHaveCount(0);
+  await expect(serviceDiscard(page)).toHaveCount(0);
+  expect(http.state.serviceWrites).toEqual([]);
+  await page.unrouteAll();
+  for (const opts of [
+    { role: "viewer" as const, hostKey: olderPin },
+    { role: "operator" as const, hostKey: olderPin },
+    { archive: true, hostKey: olderPin },
+    { hostKey: emptyPin },
+  ]) {
+    const f = await stub(page, { ...opts, secure: true, fresh: true });
+    await page.goto(f.root + "/servers/41");
+    await expect(serviceTab(page)).toHaveCount(0);
+    expect(f.state.serviceReads).toBe(0);
+    expect(f.state.serviceWrites).toEqual([]);
+    expect(f.state.foreign).toBe(0);
+    await page.unrouteAll();
+  }
+});
+
+test("Loading a draft requires fresh identity and rejects malformed or stale public material without any mutation", async ({
+  page,
+}) => {
+  const f = await stub(page, { secure: true, hostKey: olderPin });
+  await page.goto(f.root + "/servers/41");
+  await serviceTab(page).click();
+  await serviceLoad(page).click();
+  await expect(page.getByLabel("Пароль", { exact: true })).toBeVisible();
+  expect(f.state.serviceReads).toBe(0);
+  await page.getByLabel("Пароль", { exact: true }).fill("synthetic-only-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(serviceLoad(page)).toBeVisible();
+  expect(f.state.details).toBe(2);
+  expect(f.state.serviceReads).toBe(0);
+  for (const malformed of [
+    {
+      ...localService,
+      endpoint_revision: firstRevision,
+      private_key: "PRIVATE-DIAGNOSTIC",
+    },
+    {
+      ...localService,
+      endpoint_revision: firstRevision,
+      fingerprint: "SHA256:" + "A".repeat(43),
+    },
+    {
+      ...localService,
+      endpoint_revision: firstRevision,
+      public_key: servicePublic + " comment",
+    },
+  ]) {
+    f.state.serviceReply = (r) => r.fulfill({ json: malformed });
+    await serviceLoad(page).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "Не удалось получить подтверждённое состояние локальной заготовки.",
+    );
+    await expect(serviceCreate(page)).toHaveCount(0);
+    await expect(serviceDiscard(page)).toHaveCount(0);
+    await expect(page.getByText(servicePublic, { exact: true })).toHaveCount(0);
+    await expect(
+      page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+    ).toHaveCount(0);
+  }
+  f.state.serviceReply = (r) =>
+    r.fulfill({ json: { ...localService, endpoint_revision: nextRevision } });
+  await serviceLoad(page).click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Состояние локальной заготовки изменилось. Обновите карточку и подтвердите действие заново.",
+  );
+  await expect(serviceTab(page)).toHaveCount(0);
+  expect(f.state.serviceWrites).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+});
+
+test("A local draft blocks pin replacement, and mismatch allows explicit discard but not issue", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: localService,
+    recordedStatus: "host_key_mismatch",
+  });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  await request(page).click();
+  await selectSingle(page);
+  await page
+    .getByRole("button", { name: "Заменить ключ", exact: true })
+    .click();
+  await expect(
+    page.getByText(
+      "Сначала явно удалите локальную заготовку ключа на соответствующей вкладке.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(f.state.accepts).toEqual([]);
+  expect(f.state.serviceReads).toBe(1);
+  expect(f.state.serviceWrites).toEqual([]);
+  await serviceTab(page).click();
+  await serviceLoad(page).click();
+  await expect(serviceDiscard(page)).toBeVisible();
+  await expect(serviceCreate(page)).toHaveCount(0);
+  await serviceDiscard(page).click();
+  const dlg = page.getByRole("dialog");
+  await dlg
+    .getByLabel("Точное название карточки", { exact: true })
+    .fill("Локальный образец");
+  await dlg
+    .getByLabel("Точный отпечаток заготовки SHA256", { exact: true })
+    .fill(serviceFingerprint);
+  f.state.serviceReply = (r) => f.fail(r, 409, "conflict_state");
+  await dlg
+    .getByRole("button", { name: "Удалить заготовку", exact: true })
+    .click();
+  await expect.poll(() => f.state.serviceWrites.length).toBe(1);
+  expect(f.state.serviceWrites[0]).toEqual({
+    method: "DELETE",
+    body: {
+      endpoint_revision: firstRevision,
+      confirm_name: "Локальный образец",
+      expected_fingerprint: serviceFingerprint,
+    },
+    noBearer: true,
+  });
+  await expect(dlg).toBeHidden();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Состояние локальной заготовки изменилось. Обновите карточку и подтвердите действие заново.",
+  );
+  await expect(serviceTab(page)).toHaveCount(0);
+  expect(f.state.serviceWrites).toHaveLength(1);
+  expect(f.state.accepts).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+});
+
+test("Nontrustworthy HTTP refuses draft metadata and replacement before a request, without blocking an initial pin", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    insecure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: localService,
+  });
+  await page.goto(f.root + "/servers/41");
+  expect(
+    await page.evaluate(() => ({
+      secure: window.isSecureContext,
+      digest: typeof globalThis.crypto?.subtle?.digest === "function",
+    })),
+  ).toEqual({ secure: false, digest: false });
+  await serviceTab(page).click();
+  const hint = page.getByText(
+    "HTTPS требуется для проверки публичного ключа.",
+    { exact: true },
+  );
+  await expect(hint).toBeVisible();
+  await expect(serviceLoad(page)).toHaveCount(0);
+  await expect(serviceCreate(page)).toHaveCount(0);
+  await expect(serviceDiscard(page)).toHaveCount(0);
+  await expect(page.getByText(servicePublic, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(serviceFingerprint, { exact: true })).toHaveCount(
+    0,
+  );
+  expect(f.state.serviceReads).toBe(0);
+  await tab(page, "Ключ узла").click();
+  await expect(hint).toBeVisible();
+  await request(page).click();
+  await selectSingle(page);
+  await expect(
+    page.getByRole("button", { name: "Заменить ключ", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(f.state.serviceReads).toBe(0);
+  expect(f.state.serviceWrites).toEqual([]);
+  expect(f.state.accepts).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+  await page.unrouteAll();
+  const initial = await stub(page, { insecure: true, fresh: true });
+  await page.goto(initial.root + "/servers/41");
+  await expect(serviceTab(page)).toHaveCount(0);
+  await tab(page, "Ключ узла").click();
+  await request(page).click();
+  await selectSingle(page);
+  await page
+    .getByRole("button", { name: "Закрепить ключ", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Закрепить ключ", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(initial.state.serviceReads).toBe(0);
+  expect(initial.state.serviceWrites).toEqual([]);
+  expect(initial.state.accepts).toEqual([]);
+  expect(initial.state.foreign).toBe(0);
 });

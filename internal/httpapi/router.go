@@ -175,7 +175,7 @@ func middleware(o Options, next http.Handler) http.Handler {
 		}
 		auditOn := known && rt.op != "" && o.Auth != nil
 		if auditOn {
-			if rt.op == "servers.hostkey.accept" || rt.op == "servers.access.verify" {
+			if rt.op == "servers.hostkey.accept" || rt.op == "servers.access.verify" || strings.HasPrefix(rt.op, "servers.service-key.") {
 				entity = ""
 			}
 			r = r.WithContext(auth.AuditContext(r.Context(), rt.audit, entity, requestIP(r, o)))

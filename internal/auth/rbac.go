@@ -92,7 +92,7 @@ func (s *Service) authorized(ctx context.Context, raw, op string, act func(*stor
 			if rank(u.Role) < rank(minRole) {
 				return deny(403, "forbidden")
 			}
-			if op == "servers.forget" || op == "servers.hostkey" || op == "servers.hostkey.accept" || op == "servers.access.verify" {
+			if op == "servers.forget" || op == "servers.hostkey" || op == "servers.hostkey.accept" || op == "servers.access.verify" || serviceKeyOp(op) {
 				if e := a.requireStep(); e != nil {
 					return e
 				}
@@ -124,6 +124,17 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 	}
 	in, inputErr := input()
 	e := s.authorized(ctx, raw, op, func(t *store.AuthTx, a access) error {
+		if serviceKeyOp(op) {
+			if id, ok := validate.ParseID(in.ID); ok {
+				exists, e := t.InventoryCardExists(id)
+				if e != nil {
+					return e
+				}
+				if exists {
+					markKnownServiceKeyTarget(ctx, id, op)
+				}
+			}
+		}
 		if inputErr != nil {
 			return inputErr
 		}
@@ -177,6 +188,9 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 func (s *Service) perform(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 	var out Result
 	u := a.u
+	if serviceKeyOp(op) {
+		return s.serviceKey(t, a, op, in)
+	}
 	if InventoryRole(op) != "" {
 		return inventory(t, a, op, in)
 	}

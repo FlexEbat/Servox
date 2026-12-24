@@ -152,6 +152,14 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     expect(recorded.status()).toBe(200);
     const shown = await recorded.json();
     expect(shown.endpoint_revision).toMatch(/^[a-f0-9]{64}$/);
+    // An unpinned card cannot be used to prepare a local service-key draft,
+    // even for the freshly elevated owner; never show an actionable tab.
+    expect(
+      (await browser.get(api + "servers/" + id + "/service-key")).status(),
+    ).toBe(409);
+    await expect(
+      page.getByRole("tab", { name: "Локальная заготовка ключа" }),
+    ).toHaveCount(0);
     expect(shown.recorded_facts).toEqual({
       os_id: "",
       os_version: "",
