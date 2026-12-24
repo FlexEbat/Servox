@@ -59,10 +59,14 @@ func (t *AuthTx) AcceptHostKeyPin(id int64, revision string, old, next HostKeyPi
 	if e != nil {
 		return e
 	}
-	if row.Revision != revision || row.Pin.Fingerprint != old.Fingerprint || row.Pin.KeyType != old.KeyType || !validate.HostFingerprint(next.Fingerprint) || !validate.HostKeyType(next.KeyType) {
+	if row.HasDraft || row.Revision != revision || row.Pin.Fingerprint != old.Fingerprint || row.Pin.KeyType != old.KeyType || !validate.HostFingerprint(next.Fingerprint) || !validate.HostKeyType(next.KeyType) {
 		return ErrInventoryConflict
 	}
-	if e = t.exec("UPDATE server SET host_key_fingerprint=?,host_key_type=?,host_key_pinned_at=?,status='unknown',last_error='',updated_at=? WHERE id=?", next.Fingerprint, next.KeyType, stamp(now), stamp(now), id); e != nil {
+	updated, e := nextInventoryTimestamp(row.UpdatedAt, now)
+	if e != nil {
+		return e
+	}
+	if e = t.exec("UPDATE server SET host_key_fingerprint=?,host_key_type=?,host_key_pinned_at=?,status='unknown',last_error='',updated_at=? WHERE id=?", next.Fingerprint, next.KeyType, stamp(now), updated, id); e != nil {
 		return e
 	}
 	return t.exec("UPDATE meta SET value='v2' WHERE key='inventory.card.'||?", id)

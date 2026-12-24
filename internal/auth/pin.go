@@ -68,7 +68,7 @@ func (s *Service) pinTarget(t *store.AuthTx, q pinSelection, expected *inspectio
 	if e != nil {
 		return target, known, e
 	}
-	if row.Pin.Fingerprint != q.old.Fingerprint || row.Pin.KeyType != q.old.KeyType {
+	if row.HasDraft || row.Pin.Fingerprint != q.old.Fingerprint || row.Pin.KeyType != q.old.KeyType {
 		return target, known, deny(409, "conflict_state")
 	}
 	return target, known, nil

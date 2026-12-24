@@ -31,10 +31,12 @@ func endpointRevision(id int64, name, host string, port int, created, updated st
 }
 
 type HostKeyTarget struct {
-	Host     string
-	Port     int
-	Revision string
-	Pin      HostKeyPin
+	Name, Status, UpdatedAt string
+	HasDraft                bool
+	Host                    string
+	Port                    int
+	Revision                string
+	Pin                     HostKeyPin
 }
 
 // HostKeyPin contains public identity metadata only, never a private credential.

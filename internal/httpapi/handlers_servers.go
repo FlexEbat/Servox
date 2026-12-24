@@ -23,6 +23,9 @@ var inventoryRoutes = []route{
 	{"PUT", "servers/{id}/maintenance", "servers.maintenance", "until", "server.maintenance"},
 	{"POST", "servers/hostkey-scan", "servers.hostkey", "server_id endpoint_revision", "server.hostkey_check"},
 	{"POST", "servers/{id}/hostkey/accept", "servers.hostkey.accept", "endpoint_revision fingerprint key_type previous_fingerprint previous_key_type", "server.hostkey_accept"},
+	{"GET", "servers/{id}/service-key", "servers.service-key.get", "", ""},
+	{"POST", "servers/{id}/service-key", "servers.service-key.issue", "endpoint_revision confirm_name", "server.service_key_issue"},
+	{"DELETE", "servers/{id}/service-key", "servers.service-key.discard", "endpoint_revision confirm_name expected_fingerprint", "server.service_key_discard"},
 	{"POST", "servers/{id}/verify-access", "servers.access.verify", "endpoint_revision username method password private_key passphrase", "server.access_verify"},
 }
 
