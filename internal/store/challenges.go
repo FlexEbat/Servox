@@ -2,6 +2,8 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
+	"strconv"
 	"time"
 )
 
@@ -41,4 +43,32 @@ func (t *AuthTx) HasRecoveryCodes() (bool, error) {
 	var b bool
 	e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM recovery_code)").Scan(&b)
 	return b, e
+}
+
+// SetMFAEnrollment changes only enrollment, never installed factors, recovery
+// material or tokens. The caller must commit the accompanying audit in this transaction.
+func (t *AuthTx) SetMFAEnrollment(required bool) (bool, error) {
+	const setting = "auth.require_2fa"
+	previous, e := t.Setting(setting)
+	if e != nil {
+		return false, e
+	}
+	if previous != "true" && previous != "false" {
+		return false, errors.New("invalid stored MFA enrollment policy")
+	}
+	next := strconv.FormatBool(required)
+	if next == previous {
+		return false, nil
+	}
+	if e = t.SetSettingJSON(setting, json.RawMessage(next)); e != nil {
+		return false, e
+	}
+	if e = t.exec("DELETE FROM session"); e != nil {
+		return false, e
+	}
+	// Account-wide factor attempt windows also use pre: but have an empty binding.
+	// Keep them and login lockouts; retire browser challenges and OIDC flows,
+	// including callbacks claimed before a provider network exchange.
+	e = t.exec("DELETE FROM meta WHERE key GLOB 'oidc.flow.*' OR (key GLOB 'pre:*' AND json_extract(value,'$.Binding') IS NOT '')")
+	return e == nil, e
 }

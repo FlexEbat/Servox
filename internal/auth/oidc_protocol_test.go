@@ -30,7 +30,14 @@ func (p *sampleIDP) prepared(raw string, step bool) (oidcState, flow, providerIn
 		l.t.Fatal(e)
 	}
 	var st oidcState
-	l.tx(func(tx *store.AuthTx) error { var e error; st, e = readOIDC(tx); return e })
+	l.tx(func(tx *store.AuthTx) error {
+		claimed, e := tx.ClaimFlow(digest(v.State), l.now().Unix())
+		if e != nil || !claimed {
+			l.t.Fatal("fixture OIDC claim", e)
+		}
+		st, e = readOIDC(tx)
+		return e
+	})
 	peer, e := l.discover(ctx, st)
 	if e != nil {
 		l.t.Fatal(e)

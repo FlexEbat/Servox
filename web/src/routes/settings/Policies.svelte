@@ -99,6 +99,10 @@
       accept(
         await api<Policies>("/settings", { method: "PATCH", body: pending }),
       );
+      if ("auth.require_2fa" in pending) {
+        location.replace("/login?next=%2Fsettings");
+        return;
+      }
       confirm = false;
       pending = {};
       notice = tr("policySaved");
@@ -116,7 +120,7 @@
 {#each groups as group (group)}<fieldset class="identity-group"><legend>{tr(group)}</legend><div class="identity-fields">
 {#each numeric.filter(([k])=>k.startsWith(group==='retentionGroup'?'retention.':'session.')) as [k,label,min,max] (k)}
 <FormField label={tr(label)} hint={tr('boundHint',{min,max})} error={field===k?saveError:''}>{#snippet children(id,help,bad)}<input {id} type="number" step="1" required {min} {max} value={text[k]} oninput={e=>text[k]=e.currentTarget.value} aria-invalid={bad||undefined} aria-describedby={help}/>{/snippet}</FormField>{/each}
-{#if group==='sessionGroup'}{#each flags as [k,label] (k)}<FormField label={tr(label)} hint={k==='auth.local_login_enabled'?tr('localDisableHint'):''} error={field===k?saveError:''}>{#snippet children(id,help,bad)}<Checkbox {id} checked={checked[k]} onchange={v=>checked[k]=v} disabled={k==='auth.local_login_enabled'&&base?.[k]===true&&verified!==true} invalid={bad} describedBy={help}/>{/snippet}</FormField>{/each}{/if}
+{#if group==='sessionGroup'}{#each flags as [k,label] (k)}<FormField label={tr(label)} hint={k==='auth.local_login_enabled'?tr('localDisableHint'):tr('enrollmentPolicyHint')} error={field===k?saveError:''}>{#snippet children(id,help,bad)}<Checkbox {id} checked={checked[k]} onchange={v=>checked[k]=v} disabled={k==='auth.local_login_enabled'&&base?.[k]===true&&verified!==true} invalid={bad} describedBy={help}/>{/snippet}</FormField>{/each}{/if}
 </div></fieldset>{/each}
 {#if saveError&&!field&&!confirm}<p role="alert">{saveError}</p>{/if}<div class="identity-actions"><button type="submit" disabled={busy||!dirty} aria-busy={busy}>{tr('savePolicy')}</button></div></form>{/if}
 {#if notice}<Toast message={notice} dismissLabel={tr('dismissNotice')} ondismiss={()=>notice=''}/>{/if}

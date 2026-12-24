@@ -300,7 +300,15 @@ func (s *Service) settings(t *store.AuthTx, a access, op string, in Input) (Resu
 			if !ok {
 				return r, validation("setting_invalid", k)
 			}
-			if k == "auth.local_login_enabled" && !b {
+			if k == "auth.require_2fa" {
+				changed, e := t.SetMFAEnrollment(b)
+				if e != nil {
+					return r, e
+				}
+				r.Clear = changed
+				continue
+			}
+			if !b {
 				if e := checkDisableLocal(t); e != nil {
 					return r, e
 				}

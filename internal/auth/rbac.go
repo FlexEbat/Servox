@@ -472,6 +472,25 @@ func resetPassword(t *store.AuthTx, u store.User, pw string, now time.Time) (Res
 // held private data directory and master key before constructing this service.
 func (s *Service) LocalAdmin(ctx context.Context, op, name string) (Result, error) {
 	var out Result
+	if op == "mfa-enrollment" {
+		if name != "optional" && name != "required" {
+			return out, validation("setting_invalid", "mode")
+		}
+		ctx = LocalAuditContext(ctx, op+"-"+name)
+		return out, s.db.AuthTransaction(ctx, func(t *store.AuthTx) error {
+			n, err := t.CountActiveAdmins()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return deny(409, "conflict_state")
+			}
+			if _, err = t.SetMFAEnrollment(name == "required"); err != nil {
+				return err
+			}
+			return s.event(t, ctx, "", "ok", 0)
+		})
+	}
 	if op == "enable-local-login" && name == "" {
 		return out, s.db.AuthTransaction(ctx, func(t *store.AuthTx) error {
 			if e := t.SetSettingJSON("auth.local_login_enabled", json.RawMessage("true")); e != nil {

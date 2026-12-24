@@ -33,7 +33,7 @@ func run(ctx context.Context, args []string, get func(string) string, out, errOu
 	return runProtected(ctx, args, get, out, errOut, secrets.ProtectProcess)
 }
 
-const usage = "Usage: servox serve | keygen --out PATH | rekey --new-key-file PATH | audit verify | admin enable-local-login | admin create|reset-password|unlock|disable-2fa NAME [--json]"
+const usage = "Usage: servox serve | keygen --out PATH | rekey --new-key-file PATH | audit verify | admin mfa-enrollment optional|required | admin enable-local-login | admin create|reset-password|unlock|disable-2fa NAME [--json]"
 
 func runProtected(ctx context.Context, args []string, get func(string) string, out, errOut io.Writer, protect func() error) int {
 	if len(args) == 0 || (args[0] != "serve" && args[0] != "keygen" && args[0] != "rekey" && args[0] != "admin" && args[0] != "audit") || (args[0] == "serve" && len(args) != 1) {

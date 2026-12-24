@@ -56,6 +56,12 @@ func (t *AuthTx) ReserveFlow(key string, expires, now int64) error {
 	}
 	return t.exec("INSERT INTO meta(key,value) VALUES(?,?)", "oidc.flow."+key, expires)
 }
+
+// ClaimFlow prevents replay before contacting the provider, while keeping
+// an in-flight exchange revocable until identity and session issuance commit.
+func (t *AuthTx) ClaimFlow(key string, now int64) (bool, error) {
+	return t.changed("UPDATE meta SET key=? WHERE key=? AND CAST(value AS INTEGER)>?", "oidc.flow.claimed."+key, "oidc.flow."+key, now)
+}
 func (t *AuthTx) ConsumeFlow(key string, now int64) (bool, error) {
 	return t.changed("DELETE FROM meta WHERE key=? AND CAST(value AS INTEGER)>?", "oidc.flow."+key, now)
 }
