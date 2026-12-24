@@ -11,6 +11,8 @@
   import RecordedDeadline from "./RecordedDeadline.svelte";
   import KeyInspection from "./KeyInspection.svelte";
   import VerifyAccess from "./VerifyAccess.svelte";
+  import ServiceKey from "./ServiceKey.svelte";
+  import type { ServiceAction } from "./service-key-data";
   import RecordedTopology from "./RecordedTopology.svelte";
   import type { TextKey } from "../../i18n/ru";
   import { detailCard, endpointRevision } from "./detail-data";
@@ -44,6 +46,7 @@
     detailRegion = $state<HTMLElement>();
   let staleReason = $state<"keyStale" | "pinProofChanged">("keyStale");
   let accessIssue = $state<TextKey | null>(null);
+  let serviceNotice = $state<TextKey | null>(null);
   let activeTab = $state("overview"),
     maintenancePending = $state(false);
   let gen = 0,
@@ -66,6 +69,11 @@
       !!item?.host_key?.fingerprint &&
       !!endpointRevision(item?.endpoint_revision),
   );
+  let mayService = $derived(
+    mayInspect &&
+      !!item?.host_key?.fingerprint &&
+      !!endpointRevision(item?.endpoint_revision),
+  );
   let tabs = $derived([
     { id: "overview", label: tr("overview"), disabled: maintenancePending },
     { id: "facts", label: tr("factsTab"), disabled: maintenancePending },
@@ -75,6 +83,9 @@
       : []),
     ...(mayVerify
       ? [{ id: "access", label: tr("accessTab"), disabled: maintenancePending }]
+      : []),
+    ...(mayService
+      ? [{ id: "service", label: tr("serviceTab"), disabled: maintenancePending }]
       : []),
   ]);
   let visibleTab = $derived(
@@ -90,6 +101,7 @@
     step = false;
     failure = "";
     activeTab = next;
+    if (next !== "service") serviceNotice = null;
   }
   function snapshot(v: Server) {
     if (v.id === id) item = detailCard(v, item?.recorded_facts);
@@ -147,6 +159,15 @@
     accessIssue = reason;
     activeTab = "overview";
     invalidateEndpoint(serverID, shown);
+  }
+  async function serviceChanged(action: ServiceAction) {
+    activeTab = "service";
+    serviceNotice = action === "issue" ? "serviceCreated" : "serviceDiscarded";
+    await refreshCard();
+  }
+  function invalidateService(serverID: string, shown: string, reason: TextKey) {
+    serviceNotice = null;
+    invalidateAccess(serverID, shown, reason);
   }
   async function loadGroups() {
     const rev = ++gGen;
@@ -271,6 +292,7 @@
           {#if operator}<Maintenance item={card} changed={snapshot} onbusy={v=>maintenancePending=v}/>{/if}</div>
       {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard} {staleReason}/>{/key}
       {:else if section==='access'&&mayVerify}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<VerifyAccess item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateAccess}/>{/key}
+      {:else if section==='service'&&mayService}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<ServiceKey item={card} {me} {fresh} notice={serviceNotice} invalidate={()=>fresh=''} renew={refreshIdentity} refresh={refreshCard} changed={serviceChanged} stale={invalidateService}/>{/key}
       {/if}
     {/snippet}
   </Tabs></div>
