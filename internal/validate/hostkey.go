@@ -19,6 +19,7 @@ func ExactHostKeyTarget(host string, port int) (netip.AddrPort, bool) {
 }
 
 var (
+	revisionDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	releaseVersion = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$`)
 	kernelRelease  = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,6}){1,3}([+_.-][A-Za-z0-9]{1,16}){0,6}$`)
 )
@@ -57,3 +58,6 @@ func RecordedFact(field, raw string) string {
 	}
 	return ""
 }
+
+// EndpointRevision validates the opaque detail snapshot, not an address or credential.
+func EndpointRevision(raw string) bool { return revisionDigest.MatchString(raw) }

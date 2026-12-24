@@ -147,7 +147,9 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     await page.getByRole("tab", { name: "Записанные сведения" }).click();
     const recorded = await browser.get(api + "servers/" + id);
     expect(recorded.status()).toBe(200);
-    expect((await recorded.json()).recorded_facts).toEqual({
+    const shown = await recorded.json();
+    expect(shown.endpoint_revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(shown.recorded_facts).toEqual({
       os_id: "",
       os_version: "",
       kernel: "",
@@ -157,6 +159,46 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     const inspect = page.getByRole("button", { name: "Запросить отпечаток" });
     await expect(inspect).toBeVisible();
     expect(inspections).toBe(0);
+    // The visible card's endpoint changes through a separate request. A stale
+    // click must fail before any connection. The explicit refresh is read-only.
+    const reconfigured = await browser.patch(api + "servers/" + id, {
+      headers,
+      data: { port: 2333 },
+    });
+    expect(reconfigured.status()).toBe(200);
+    const staleResponse = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/hostkey-scan" &&
+        r.request().method() === "POST",
+    );
+    await inspect.click();
+    const stale = await staleResponse;
+    expect(stale.status()).toBe(409);
+    expect(stale.request().postDataJSON()).toEqual({
+      server_id: id,
+      endpoint_revision: shown.endpoint_revision,
+    });
+    expect((await stale.json()).error.code).toBe("conflict_state");
+    await expect(page.getByRole("alert")).toContainText(
+      "Данные адреса карточки устарели. Обновите карточку перед новым запросом.",
+    );
+    await expect(inspect).toHaveCount(0);
+    expect(inspections).toBe(1);
+    const refreshedResponse = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/" + id && r.request().method() === "GET",
+    );
+    await page
+      .getByRole("button", { name: "Обновить карточку", exact: true })
+      .click();
+    const refreshed = await refreshedResponse;
+    expect(refreshed.status()).toBe(200);
+    const fresh = await refreshed.json();
+    expect(fresh.port).toBe(2333);
+    expect(fresh.endpoint_revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(fresh.endpoint_revision).not.toBe(shown.endpoint_revision);
+    await expect(inspect).toBeVisible();
+    expect(inspections).toBe(1);
     const inspection = page.waitForResponse(
       (r) =>
         r.url() === api + "servers/hostkey-scan" &&
@@ -165,12 +207,15 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     await inspect.click();
     const refused = await inspection;
     expect(refused.status()).toBe(403);
-    expect(refused.request().postDataJSON()).toEqual({ server_id: id });
+    expect(refused.request().postDataJSON()).toEqual({
+      server_id: id,
+      endpoint_revision: fresh.endpoint_revision,
+    });
     expect((await refused.json()).error.code).toBe("outbound_denied");
     await expect(page.getByRole("alert")).toContainText(
       "Политика панели не разрешает соединение с сохранённым адресом этой карточки.",
     );
-    expect(inspections).toBe(1);
+    expect(inspections).toBe(2);
     const untouched = await browser.get(api + "servers/" + id);
     expect((await untouched.json()).status).toBe("unknown");
     expect(

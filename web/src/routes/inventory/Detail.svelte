@@ -10,7 +10,7 @@
   import RecordedFacts from "./RecordedFacts.svelte";
   import RecordedDeadline from "./RecordedDeadline.svelte";
   import KeyInspection from "./KeyInspection.svelte";
-  import { detailCard } from "./detail-data";
+  import { detailCard, endpointRevision } from "./detail-data";
 
   import { api, APIError } from "../../lib/api";
   import { tr, type Phase, type PageData } from "../identity/model";
@@ -37,7 +37,8 @@
     notice = $state(""),
     fresh = $state(""),
     verifyHeading = $state<HTMLElement>(),
-    forgetButton = $state<HTMLButtonElement>();
+    forgetButton = $state<HTMLButtonElement>(),
+    detailRegion = $state<HTMLElement>();
   let activeTab = $state("overview"),
     maintenancePending = $state(false);
   let gen = 0,
@@ -93,6 +94,27 @@
         phase = "failed";
       }
     }
+  }
+  async function focusCard() {
+    await tick();
+    detailRegion
+      ?.querySelector<HTMLButtonElement>(
+        '[role="tab"][aria-selected="true"], [data-card-retry]',
+      )
+      ?.focus();
+  }
+  async function refreshCard() {
+    await load();
+    await focusCard();
+  }
+  function invalidateEndpoint(serverID: string, shown: string) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown
+    )
+      return;
+    item = { ...item, endpoint_revision: "" };
+    void focusCard();
   }
   async function loadGroups() {
     const rev = ++gGen;
@@ -187,9 +209,9 @@
   }
 </script>
 <a class="identity-link" href="/servers">{tr('invBack')}</a>
-<div class="identity-stack">
+<div class="identity-stack" bind:this={detailRegion}>
 {#if phase==='loading'}<Card title={tr('invRecord')} busy={true}><Skeleton label={tr('invCardLoading')}/></Card>
-{:else if phase==='failed'||!item}<Card title={tr('invRecord')}><p role="alert">{problem}</p><button class="secondary" onclick={()=>void load()}>{tr('invCardRetry')}</button></Card>
+{:else if phase==='failed'||!item}<Card title={tr('invRecord')}><p role="alert">{problem}</p><button class="secondary" data-card-retry onclick={()=>void refreshCard()}>{tr('invCardRetry')}</button></Card>
 {:else}
   {const card = $derived(item)}
   <div class="catalog-card-heading">
@@ -215,7 +237,7 @@
       {:else if section==='facts'}<RecordedFacts value={card.recorded_facts}/>
       {:else if section==='maintenance'}<div class="identity-stack"><RecordedDeadline until={card.maintenance_until} locale={me.user.locale} zone={me.user.timezone} readOnly={!operator}/>
           {#if operator}<Maintenance item={card} changed={snapshot} onbusy={v=>maintenancePending=v}/>{/if}</div>
-      {:else if section==='key'&&mayInspect}{#key card.id}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity}/>{/key}
+      {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard}/>{/key}
       {/if}
     {/snippet}
   </Tabs></div>

@@ -35,3 +35,18 @@ func TestRecordedFactsSanitizeAndBound(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointRevisionIsCanonicalOpaqueDigest(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		ok    bool
+	}{
+		{strings.Repeat("a", 64), true}, {strings.Repeat("0", 64), true}, {strings.Repeat("A", 64), false},
+		{strings.Repeat("g", 64), false}, {strings.Repeat("a", 63), false}, {strings.Repeat("a", 65), false},
+		{strings.Repeat("a", 63) + "\n", false}, {"", false},
+	} {
+		if EndpointRevision(tc.value) != tc.ok {
+			t.Fatal("revision validation")
+		}
+	}
+}

@@ -78,7 +78,7 @@ inventory-check: web-build
 	done
 	@set -eu; tests=$$($(GO) test -list '^TestHostKeyInspectionStopsBeforeAuthentication$$' ./internal/sshx); \
 	  printf '%s\n' "$$tests" | grep -Fxq TestHostKeyInspectionStopsBeforeAuthentication || { echo 'Missing host-key handshake boundary check' >&2; exit 1; }
-	$(GO) test -race -count=1 -run '^(TestS4_(1|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog|TestHostKey|TestMembershipAndCIDR|TestRecordedFacts)' ./internal/validate ./internal/config ./internal/sshx ./internal/store ./internal/auth ./internal/httpapi
+	$(GO) test -race -count=1 -run '^(TestS4_(1|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog|TestHostKey|TestMembershipAndCIDR|TestRecordedFacts|TestEndpointRevision)' ./internal/validate ./internal/config ./internal/sshx ./internal/store ./internal/auth ./internal/httpapi
 
 gate-stage: fmt lint types docs criteria-stage cov
 

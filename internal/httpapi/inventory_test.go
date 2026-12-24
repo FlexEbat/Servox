@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,9 +23,10 @@ import (
 )
 
 type catalogFixture struct {
-	call func(m, path, body, cookie string) *httptest.ResponseRecorder
-	db   *store.Store
-	logs *bytes.Buffer
+	call    func(m, path, body, cookie string) *httptest.ResponseRecorder
+	callCtx func(ctx context.Context, m, path, body, cookie string) *httptest.ResponseRecorder
+	db      *store.Store
+	logs    *bytes.Buffer
 }
 
 func catalogHTTP(t *testing.T, targets ...netip.AddrPort) catalogFixture {
@@ -64,8 +66,8 @@ func catalogHTTP(t *testing.T, targets ...netip.AddrPort) catalogFixture {
 		t.Fatal(e)
 	}
 	h := New(Options{Auth: svc, MaxBodyBytes: 4096, Log: slog.New(slog.NewJSONHandler(logs, nil))})
-	send := func(m, path, body, cookie string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(m, "https://panel.invalid/api/v1/"+path, strings.NewReader(body))
+	send := func(ctx context.Context, m, path, body, cookie string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(m, "https://panel.invalid/api/v1/"+path, strings.NewReader(body)).WithContext(ctx)
 		r.RemoteAddr = "192.0.2.12:4400"
 		r.Header.Set("X-Servox-Request", "1")
 		r.Header.Set("Origin", "https://panel.invalid")
@@ -78,7 +80,9 @@ func catalogHTTP(t *testing.T, targets ...netip.AddrPort) catalogFixture {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	return catalogFixture{send, db, logs}
+	return catalogFixture{func(m, path, body, cookie string) *httptest.ResponseRecorder {
+		return send(t.Context(), m, path, body, cookie)
+	}, send, db, logs}
 }
 func TestS4_1CatalogHTTPRolesAuditAndLiteralSearch(t *testing.T) {
 	f := catalogHTTP(t)

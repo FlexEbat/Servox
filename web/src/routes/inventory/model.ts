@@ -23,6 +23,7 @@ export interface Server extends CardValues {
   maintenance_until: string | null;
   inventory_only: boolean;
   recorded_facts?: RecordedFacts;
+  endpoint_revision?: string;
 }
 export interface Draft {
   name: string;

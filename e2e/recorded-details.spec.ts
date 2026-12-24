@@ -7,6 +7,8 @@ test.afterEach(async ({ page }) => {
 });
 const fingerprint = "SHA256:" + "A".repeat(43),
   key = { key_type: "ssh-ed25519", fingerprint };
+const firstRevision = "a".repeat(64),
+  nextRevision = "b".repeat(64);
 const facts = {
   os_id: "debian",
   os_version: "12.4",
@@ -33,6 +35,9 @@ async function stub(
     steps: 0,
     fresh: !!opts.fresh,
     authFails: !!opts.authFailure,
+    endpointRevision: firstRevision as unknown,
+    port: 2207,
+    successfulObservations: 0,
     calls: [] as { method: string; body: unknown; noBearer: boolean }[],
     respond: null as KeyReply | null,
   };
@@ -106,6 +111,8 @@ async function stub(
         json: {
           ...base,
           id: path.slice(9),
+          port: state.port,
+          endpoint_revision: opts.archive ? "" : state.endpointRevision,
           ...(opts.facts !== undefined ? { recorded_facts: opts.facts } : {}),
           last_error: "PRIVATE-DIAGNOSTIC",
         },
@@ -121,6 +128,9 @@ async function stub(
         body: req.postDataJSON(),
         noBearer: !req.headers().authorization,
       });
+      if (req.postDataJSON().endpoint_revision !== state.endpointRevision)
+        return fail(r, 409, "conflict_state");
+      state.successfulObservations++;
       if (state.respond) return state.respond(r);
       return r.fulfill({ json: { ...key, extra: "PRIVATE-DIAGNOSTIC" } });
     }
@@ -239,7 +249,11 @@ test("One explicit cookie-session request for the selected card; no pinning, per
     await expect(request(page)).toBeDisabled();
     await request(page).dispatchEvent("click");
     expect(f.state.calls).toEqual([
-      { method: "POST", body: { server_id: "41" }, noBearer: true },
+      {
+        method: "POST",
+        body: { server_id: "41", endpoint_revision: firstRevision },
+        noBearer: true,
+      },
     ]);
   } finally {
     release();
@@ -365,9 +379,9 @@ test("Server-rejected OIDC freshness and late responses cannot leave an old fing
   await tab(page, "Ключ узла").click();
   await expect(page.getByText(fingerprint)).toHaveCount(0);
   expect(f.state.calls.map((c) => c.body)).toEqual([
-    { server_id: "41" },
-    { server_id: "41" },
-    { server_id: "42" },
+    { server_id: "41", endpoint_revision: firstRevision },
+    { server_id: "41", endpoint_revision: firstRevision },
+    { server_id: "42", endpoint_revision: firstRevision },
   ]);
   expect(f.state.foreign).toBe(0);
 });
@@ -414,6 +428,124 @@ test("Detail tabs, historical values and the untrusted fingerprint reflow in bot
   });
   await expect(page.getByText(fingerprint)).toHaveCount(0);
   expect(f.state.calls).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("BUG-45: a changed saved endpoint requires a new detail snapshot and a separate explicit request", async ({
+  page,
+}) => {
+  const f = await stub(page, { fresh: true });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  const pane = page.getByRole("tabpanel", { name: "Ключ узла", exact: true });
+  await expect(pane.getByText("2207", { exact: true })).toBeVisible();
+  expect(f.state.calls).toEqual([]);
+  f.state.port = 2208;
+  f.state.endpointRevision = nextRevision;
+  await request(page).click();
+  await expect(pane.getByRole("alert")).toHaveText(
+    "Данные адреса карточки устарели. Обновите карточку перед новым запросом.",
+  );
+  await expect(pane.getByText(fingerprint)).toHaveCount(0);
+  expect(f.state.calls.map((c) => c.body)).toEqual([
+    { server_id: "41", endpoint_revision: firstRevision },
+  ]);
+  expect(f.state.successfulObservations).toBe(0);
+  await expect(tab(page, "Ключ узла")).toBeFocused();
+  await page.setViewportSize({ width: 320, height: 780 });
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await tab(page, "Обзор").click();
+  await tab(page, "Ключ узла").click();
+  await expect(request(page)).toHaveCount(0);
+  expect(f.state.details).toBe(1);
+  const refresh = pane.getByRole("button", {
+    name: "Обновить карточку",
+    exact: true,
+  });
+  await refresh.click();
+  await expect(pane.getByText("2208", { exact: true })).toBeVisible();
+  await expect(tab(page, "Ключ узла")).toBeFocused();
+  await expect(pane.getByText("2207", { exact: true })).toHaveCount(0);
+  await expect(pane.getByText(fingerprint)).toHaveCount(0);
+  expect(f.state.details).toBe(2);
+  expect(f.state.calls).toHaveLength(1);
+  await request(page).click();
+  await expect(pane.getByText(fingerprint, { exact: true })).toBeVisible();
+  expect(f.state.calls.map((c) => c.body)).toEqual([
+    { server_id: "41", endpoint_revision: firstRevision },
+    { server_id: "41", endpoint_revision: nextRevision },
+  ]);
+  expect(f.state.successfulObservations).toBe(1);
+  // A later rejection must also clear an already visible observation.
+  f.state.port = 2209;
+  f.state.endpointRevision = "c".repeat(64);
+  await request(page).click();
+  await expect(pane.getByRole("alert")).toBeVisible();
+  await expect(pane.getByText(fingerprint)).toHaveCount(0);
+  await expect(request(page)).toHaveCount(0);
+  expect(f.state.successfulObservations).toBe(1);
+  expect(f.state.calls.map((c) => c.body)).toEqual([
+    { server_id: "41", endpoint_revision: firstRevision },
+    { server_id: "41", endpoint_revision: nextRevision },
+    { server_id: "41", endpoint_revision: nextRevision },
+  ]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("Missing or malformed endpoint revisions and narrow mutation replies require refreshing before inspection", async ({
+  page,
+}) => {
+  const f = await stub(page, { fresh: true });
+  f.state.endpointRevision = undefined;
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  const refresh = page.getByRole("button", {
+    name: "Обновить карточку",
+    exact: true,
+  });
+  await expect(request(page)).toHaveCount(0);
+  f.state.endpointRevision = "A".repeat(64);
+  await refresh.click();
+  await expect(refresh).toBeVisible();
+  await expect(request(page)).toHaveCount(0);
+  expect(f.state.calls).toEqual([]);
+  f.state.endpointRevision = firstRevision;
+  await refresh.click();
+  await expect(request(page)).toBeEnabled();
+  await tab(page, "Обслуживание").click();
+  const future = await page.evaluate(() => {
+    const d = new Date(Date.now() + 86400000);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16);
+  });
+  await page.getByLabel("Обслуживание до").fill(future);
+  await page.getByRole("button", { name: "Сохранить период" }).click();
+  await expect(page.getByText("Период обслуживания обновлён.")).toBeVisible();
+  await tab(page, "Ключ узла").click();
+  await expect(request(page)).toHaveCount(0);
+  expect(f.state.calls).toEqual([]);
+  expect(f.state.details).toBe(3);
+  f.state.endpointRevision = nextRevision;
+  await refresh.click();
+  await expect(request(page)).toBeEnabled();
+  expect(f.state.details).toBe(4);
+  expect(f.state.calls).toEqual([]);
+  await request(page).click();
+  await expect(page.getByText(fingerprint, { exact: true })).toBeVisible();
+  expect(f.state.calls.map((c) => c.body)).toEqual([
+    { server_id: "41", endpoint_revision: nextRevision },
+  ]);
   expect(f.state.foreign).toBe(0);
   expect(f.state.unexpected).toBe(0);
 });

@@ -6,6 +6,7 @@ import {
   inspectionFault,
   detailCard,
   recordedInstant,
+  endpointRevision,
 } from "./detail-data";
 it("only displays allowlisted and bounded recorded values with no control or free text", () => {
   const none = { os_id: "", os_version: "", kernel: "", arch: "" };
@@ -147,6 +148,7 @@ it("keeps historical facts on narrow mutation replies but discards unexpected pr
     status: "offline",
     inventory_only: false,
     recorded_facts: facts,
+    endpoint_revision: "",
   });
   for (const v of [
     "2030-01-03T08:30:00Z",
@@ -162,4 +164,48 @@ it("keeps historical facts on narrow mutation replies but discards unexpected pr
     "x".repeat(36),
   ])
     expect(recordedInstant(v)).toBe("");
+});
+
+it("uses only a strict revision from the current local DTO, never a previous snapshot", () => {
+  const revision = "0123456789abcdef".repeat(4);
+  expect(endpointRevision(revision)).toBe(revision);
+  for (const v of [
+    undefined,
+    null,
+    123,
+    {},
+    [],
+    "",
+    "A".repeat(64),
+    "a".repeat(63),
+    "b".repeat(65),
+    revision + "\n",
+    revision.slice(0, 63) + "\n",
+    " " + revision.slice(1),
+  ])
+    expect(endpointRevision(v)).toBe("");
+  const card = {
+    id: "41",
+    name: "Sample",
+    host: "127.0.0.1",
+    port: 2207,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "unknown" as const,
+    maintenance_until: null,
+    inventory_only: true,
+  };
+  expect(
+    detailCard({ ...card, endpoint_revision: revision }).endpoint_revision,
+  ).toBe(revision);
+  expect(
+    detailCard({ ...card, inventory_only: false, endpoint_revision: revision })
+      .endpoint_revision,
+  ).toBe("");
+  expect(detailCard(card).endpoint_revision).toBe("");
+  expect(
+    detailCard({ ...card, endpoint_revision: "malformed" }).endpoint_revision,
+  ).toBe("");
 });

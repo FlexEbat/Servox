@@ -56,6 +56,13 @@ export function recordedFacts(input: unknown): RecordedFacts {
     arch: architectures.has(arch) ? arch : "",
   };
 }
+export function endpointRevision(value: unknown): string {
+  return typeof value === "string" &&
+    value.length === 64 &&
+    !/[^0-9a-f]/.test(value)
+    ? value
+    : "";
+}
 // Do not retain unknown top-level properties on the card, including a raw diagnostic
 // or credentials if a mismatched server were ever to return them.
 export function detailCard(v: Server, previous?: RecordedFacts): Server {
@@ -71,6 +78,9 @@ export function detailCard(v: Server, previous?: RecordedFacts): Server {
     status: v.status === "offline" ? "offline" : "unknown",
     maintenance_until: v.maintenance_until,
     inventory_only: v.inventory_only === true,
+    // A detail refresh is authoritative. Never reuse a previous revision on a narrow mutation response.
+    endpoint_revision:
+      v.inventory_only === true ? endpointRevision(v.endpoint_revision) : "",
     recorded_facts: recordedFacts(
       v.recorded_facts === undefined ? previous : v.recorded_facts,
     ),
@@ -115,7 +125,7 @@ const faults: ReadonlyMap<string, TextKey> = new Map([
   ["403:step_up_required", "keyStep"],
   ["403:outbound_denied", "keyPolicyDenied"],
   ["404:not_found", "keyMissing"],
-  ["409:conflict_state", "keyState"],
+  ["409:conflict_state", "keyStale"],
   ["429:rate_limited", "keyLimit"],
   ["502:hostkey_check_failed", "error.hostkey_check_failed"],
 ]);
