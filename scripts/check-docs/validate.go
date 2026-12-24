@@ -121,7 +121,7 @@ func hasMarker(s string) bool {
 }
 func Validate(source string, translations map[string]string) error {
 	if hasMarker(source) {
-		return fmt.Errorf("unfilled template marker in tech.en.md")
+		return fmt.Errorf("unfilled template marker in tech.md")
 	}
 	d, e := parse(source)
 	if e != nil {
@@ -139,7 +139,7 @@ func Validate(source string, translations map[string]string) error {
 		return fmt.Errorf("unfilled template marker in tech.ru.md")
 	}
 	top, _, _ := strings.Cut(normalized(mirror), "\n")
-	if top != "<!-- i18n-source: tech.en.md sha256:"+SourceHash(source)+" -->" {
+	if top != "<!-- i18n-source: tech.md sha256:"+SourceHash(source)+" -->" {
 		return fmt.Errorf("incorrect translation source name or hash")
 	}
 	m, e := parse(mirror)

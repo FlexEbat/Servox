@@ -215,9 +215,9 @@ def main(unit=None, build_root=ROOT):
         verify_keys(bins/"servox",fixture,runtime)
         invoke(bins/"check-commit-msg",fixture,runtime,stdin="test(coverage): verify cli\n")
         invoke(bins/"check-commit-msg",fixture,runtime,stdin="invalid\n",status=1)
-        invoke(bins/"check-docs",fixture,runtime,status=1,contains="tech.en.md")
+        invoke(bins/"check-docs",fixture,runtime,status=1,contains="tech.md")
         spec = "Version: v1\nLocalization: deferred\n## 15. Slices\n### Slice 0A: Base\nAcceptance criteria\n1. A route answers.\n"
-        (fixture/"tech.en.md").write_text(spec)
+        (fixture/"tech.md").write_text(spec)
         invoke(bins/"check-docs",fixture,runtime)
         invoke(bins/"check-criteria",fixture,runtime,status=1,contains="S0A.1")
         (fixture/"web/src/route.test.ts").write_text('test("S0A.1 route", () => {});\n')

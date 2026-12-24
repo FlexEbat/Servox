@@ -26,7 +26,7 @@ def main():
         language = next(s for s in directives if s.startswith("go "))
         put("go.mod", "module fixture\n\n"+language+"\n"+pin+"\n\nignore (\n ./bin\n ./web/dist\n ./web/node_modules\n ./e2e/node_modules\n)\n")
         spec = "## 15. Plan\n### Slice 0B: sample\n**Acceptance criteria:**\n1. registered name\n"
-        put("tech.en.md", spec)
+        put("tech.md", spec)
         stub = 'package fixture\nimport "testing"\nfunc %s(t *testing.T){}\n'
         put("active_test.go", stub % "TestUnrelated")
         for path in ["testdata/hidden_test.go", "_snap/x_test.go", ".snap/x_test.go",
@@ -56,7 +56,7 @@ test('S0B.2: fixture', async ({label}) => {expect(label).toBe('correct')});
 """)
         (project/"e2e/node_modules").symlink_to(ROOT/"e2e/node_modules",target_is_directory=True)
         put("pw.cjs", "module.exports={testDir:'./e2e',testMatch:'**/*.spec.ts',workers:1,reporter:'json'}\n")
-        put("tech.en.md",spec+"2. verified fixture\n")
+        put("tech.md",spec+"2. verified fixture\n")
         pw = ROOT/"e2e/node_modules/.bin/playwright"
         report = json.loads(run(str(pw),"test","--config",str(project/"pw.cjs"),stdout_only=True))
         titles = [s["title"] for suite in report["suites"] for s in suite.get("specs",[])]

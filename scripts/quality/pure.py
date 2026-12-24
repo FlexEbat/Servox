@@ -43,7 +43,7 @@ def stage(dst):
     # Source, test suites and public test fixtures only; never sqlite state, keys,
     # environment files, node_modules, a VCS checkout or the user's build outputs.
     items = [ROOT / s for s in ("go.mod", "go.sum", "web/src/i18n/ru.ts")]
-    for rel in ("tech.en.md", "tech.ru.md"):
+    for rel in ("tech.md", "tech.ru.md"):
         if (ROOT / rel).is_file():
             items.append(ROOT / rel)
     for mod in {*MODULES, "internal/config", "internal/testutil", "internal/store", "internal/auth", "internal/netguard", "internal/netguard/inprocess", "internal/store/testdb"}:
