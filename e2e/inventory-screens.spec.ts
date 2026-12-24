@@ -315,6 +315,7 @@ test("Operator changes only the local maintenance period; archived records remai
   await page.goto(origin() + "/servers/41");
   await expect(button(page, "Изменить карточку")).toHaveCount(0);
   await expect(button(page, "Забыть карточку")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Обслуживание" }).click();
   await button(page, "Сохранить период").click();
   await expect(page.getByLabel("Обслуживание до")).toHaveAttribute(
     "aria-invalid",
@@ -341,6 +342,7 @@ test("Operator changes only the local maintenance period; archived records remai
     page.getByText("Архивная запись. Доступен только просмотр."),
   ).toBeVisible();
   await expect(page.getByText("Сохранённая пометка: недоступен")).toBeVisible();
+  await page.getByRole("tab", { name: "Обслуживание" }).click();
   await expect(button(page, "Сохранить период")).toHaveCount(0);
   await expect(page.locator("a[href*='example.invalid']")).toHaveCount(0);
   expect(s.unexpected).toEqual([]);
@@ -708,6 +710,7 @@ test("BUG-39: maintenance deadline cannot be replaced while its request is pendi
   const gate = holding("PUT", "/servers/41/maintenance");
   const s = await fixture(page, { custom: gate.custom, role: "operator" });
   await page.goto(origin() + "/servers/41");
+  await page.getByRole("tab", { name: "Обслуживание" }).click();
   const input = page.getByLabel("Обслуживание до");
   const future = await page.evaluate(() => {
     const d = new Date(Date.now() + 86400000);
@@ -721,10 +724,16 @@ test("BUG-39: maintenance deadline cannot be replaced while its request is pendi
     await expect.poll(() => s.writes.length).toBe(1);
     await expect(input).toBeDisabled({ timeout: 1500 });
     await expect(input).toHaveValue(future);
+    await expect(
+      page.getByRole("tab", { name: "Обзор", exact: true }),
+    ).toBeDisabled();
   } finally {
     gate.release();
   }
   await expect(input).toBeEnabled();
+  await expect(
+    page.getByRole("tab", { name: "Обзор", exact: true }),
+  ).toBeEnabled();
   await expect(input).toHaveValue("");
   expect(s.rows[0].maintenance_until).toBe(s.writes[0].b.until);
   expect(s.external).toBe(0);

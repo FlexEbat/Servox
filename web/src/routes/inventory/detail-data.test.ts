@@ -1,0 +1,211 @@
+import { expect, it } from "vitest";
+import { APIError } from "../../lib/api";
+import {
+  recordedFacts,
+  keyObservation,
+  inspectionFault,
+  detailCard,
+  recordedInstant,
+  endpointRevision,
+} from "./detail-data";
+it("only displays allowlisted and bounded recorded values with no control or free text", () => {
+  const none = { os_id: "", os_version: "", kernel: "", arch: "" };
+  for (const v of [
+    undefined,
+    null,
+    5,
+    [],
+    {},
+    {
+      os_id: "secret.raw",
+      os_version: "v12",
+      kernel: "bad <value>",
+      arch: "amd64\n",
+      last_error: "not public",
+    },
+  ])
+    expect(recordedFacts(v)).toEqual(none);
+  const facts = {
+    os_id: "debian",
+    os_version: "12.4",
+    kernel: "6.1.0-21-amd64",
+    arch: "x86_64",
+  };
+  expect(recordedFacts({ ...facts, hidden: "do not render" })).toEqual(facts);
+  expect(
+    recordedFacts({
+      os_id: "debian",
+      os_version: [],
+      kernel: "1.2\n",
+      arch: "x86_64\u202e",
+    }),
+  ).toEqual({ ...none, os_id: "debian" });
+  expect(
+    recordedFacts({
+      os_id: "a".repeat(33),
+      os_version: "1".repeat(33),
+      kernel: "1.2-" + "a".repeat(65),
+      arch: "b".repeat(33),
+    }),
+  ).toEqual(none);
+});
+it("only projects a recognized key type and a canonical unpadded SHA256 fingerprint", () => {
+  const good = {
+    key_type: "ssh-ed25519",
+    fingerprint: "SHA256:" + "A".repeat(43),
+  };
+  for (const key_type of [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+  ])
+    expect(keyObservation({ ...good, key_type, notes: "ignored" })).toEqual({
+      ...good,
+      key_type,
+    });
+  for (const v of [
+    undefined,
+    null,
+    [],
+    1,
+    {},
+    { ...good, key_type: "ssh-unknown" },
+    { ...good, fingerprint: 7 },
+    { ...good, fingerprint: good.fingerprint + "=" },
+    { ...good, fingerprint: good.fingerprint.slice(0, -1) + "B" },
+    { ...good, fingerprint: good.fingerprint.slice(0, -1) + "\n" },
+    { ...good, fingerprint: "raw server error" },
+  ])
+    expect(keyObservation(v)).toBeNull();
+});
+it("only exposes fixed failure text for known code/status pairs", () => {
+  const known = [
+    [400, "invalid_json"],
+    [400, "server_id_invalid"],
+    [401, "unauthenticated"],
+    [403, "forbidden"],
+    [403, "step_up_required"],
+    [403, "outbound_denied"],
+    [404, "not_found"],
+    [409, "conflict_state"],
+    [429, "rate_limited"],
+    [502, "hostkey_check_failed"],
+  ] as const;
+  for (const [status, code] of known) {
+    const e = new APIError(status, {
+      error: { code, field: "hidden-field" },
+      request_id: "hidden-id",
+    });
+    expect(inspectionFault(e)).not.toBe("keyGenericError");
+  }
+  for (const e of [
+    new Error("raw error"),
+    new APIError(500, {
+      error: { code: "outbound_denied", field: "secret" },
+      request_id: "not public",
+    }),
+    new APIError(404, {
+      error: { code: "not for display", field: "" },
+      request_id: "",
+    }),
+  ])
+    expect(inspectionFault(e)).toBe("keyGenericError");
+});
+
+it("keeps historical facts on narrow mutation replies but discards unexpected properties and malformed timestamps", () => {
+  const core = {
+      id: "41",
+      name: "Тест",
+      host: "127.0.0.1",
+      port: 22,
+      group_id: null,
+      country: "",
+      description: "",
+      tags: [],
+      status: "unknown" as const,
+      maintenance_until: null,
+      inventory_only: true,
+    },
+    facts = {
+      os_id: "debian",
+      os_version: "12",
+      kernel: "6.1",
+      arch: "x86_64",
+    };
+  const initial = detailCard({ ...core, recorded_facts: facts });
+  expect(initial.recorded_facts).toEqual(facts);
+  const extra = {
+    ...core,
+    status: "offline" as const,
+    inventory_only: false,
+    last_error: "do not retain",
+    credentials: "do not retain",
+  };
+  expect(detailCard(extra, initial.recorded_facts)).toEqual({
+    ...core,
+    status: "offline",
+    inventory_only: false,
+    recorded_facts: facts,
+    endpoint_revision: "",
+  });
+  for (const v of [
+    "2030-01-03T08:30:00Z",
+    "2030-01-03T08:30:00.123456789+00:00",
+  ])
+    expect(recordedInstant(v)).toBe(v);
+  for (const v of [
+    undefined,
+    null,
+    "raw",
+    "2030-55-03T08:30:00Z",
+    "2030-01-03T08:30:00Z\n",
+    "x".repeat(36),
+  ])
+    expect(recordedInstant(v)).toBe("");
+});
+
+it("uses only a strict revision from the current local DTO, never a previous snapshot", () => {
+  const revision = "0123456789abcdef".repeat(4);
+  expect(endpointRevision(revision)).toBe(revision);
+  for (const v of [
+    undefined,
+    null,
+    123,
+    {},
+    [],
+    "",
+    "A".repeat(64),
+    "a".repeat(63),
+    "b".repeat(65),
+    revision + "\n",
+    revision.slice(0, 63) + "\n",
+    " " + revision.slice(1),
+  ])
+    expect(endpointRevision(v)).toBe("");
+  const card = {
+    id: "41",
+    name: "Sample",
+    host: "127.0.0.1",
+    port: 2207,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "unknown" as const,
+    maintenance_until: null,
+    inventory_only: true,
+  };
+  expect(
+    detailCard({ ...card, endpoint_revision: revision }).endpoint_revision,
+  ).toBe(revision);
+  expect(
+    detailCard({ ...card, inventory_only: false, endpoint_revision: revision })
+      .endpoint_revision,
+  ).toBe("");
+  expect(detailCard(card).endpoint_revision).toBe("");
+  expect(
+    detailCard({ ...card, endpoint_revision: "malformed" }).endpoint_revision,
+  ).toBe("");
+});

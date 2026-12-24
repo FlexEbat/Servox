@@ -7,6 +7,7 @@ import (
 	"servox/internal/store"
 	"servox/internal/validate"
 	"strings"
+	"time"
 )
 
 func LocalAuditContext(ctx context.Context, op string) context.Context {
@@ -17,8 +18,9 @@ func LocalAuditContext(ctx context.Context, op string) context.Context {
 
 type eventKey struct{}
 type eventInfo struct {
-	enabled bool
-	record  audit.Record
+	enabled       bool
+	record        audit.Record
+	hostKeyIntent bool
 }
 
 func AuditContext(ctx context.Context, action, id, remote string) context.Context {
@@ -33,7 +35,7 @@ func AuditContext(ctx context.Context, action, id, remote string) context.Contex
 	if kind == "server" {
 		r.ServerID = num
 	}
-	return context.WithValue(ctx, eventKey{}, &eventInfo{action != "", r})
+	return context.WithValue(ctx, eventKey{}, &eventInfo{enabled: action != "", record: r})
 }
 func markActor(ctx context.Context, typ string, id int64, name string) {
 	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok {
@@ -94,7 +96,31 @@ func (s *Service) event(t *store.AuthTx, ctx context.Context, override, result s
 	_, e := t.AppendAudit(r)
 	return e
 }
+
+// Only a SELECT of an already committed, authorized card can bind this
+// request's terminal audit to the server. Never attach a speculative new ID.
+func markKnownHostKeyTarget(ctx context.Context, id int64, intentCommitted bool) {
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && v.record.Action == "server.hostkey_check" {
+		v.record.EntityID = id
+		v.record.ServerID = id
+		v.hostKeyIntent = intentCommitted
+	}
+}
 func (s *Service) FailedAudit(ctx context.Context, status int) error {
+	// Preserve the terminal event for a committed inspection intent even when
+	// the caller disconnected. Only this bounded audit write may outlive the
+	// request; the actual inspection and all authorization use its context.
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && v.hostKeyIntent {
+		switch ctx.Err() {
+		case context.Canceled:
+			status = 499
+		case context.DeadlineExceeded:
+			status = 504
+		}
+		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		ctx = detached
+	}
 	result := "error"
 	if status == 401 || status == 403 || status == 429 {
 		result = "denied"

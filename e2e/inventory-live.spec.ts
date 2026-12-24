@@ -115,6 +115,7 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     const local = new Date(until.getTime() - until.getTimezoneOffset() * 60000)
       .toISOString()
       .slice(0, 16);
+    await page.getByRole("tab", { name: "Обслуживание" }).click();
     await page.getByLabel("Обслуживание до", { exact: true }).fill(local);
     const changed = page.waitForResponse(
       (r) =>
@@ -132,6 +133,91 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
         await post("auth/step-up", { password, code: recovery_codes[0] })
       ).status(),
     ).toBe(200);
+    // A real panel with the default-empty inspection allowlist must not probe
+    // this DNS card even after a fresh administrator step-up.
+    await page.reload();
+    let inspections = 0;
+    page.on("request", (request) => {
+      if (
+        request.url() === api + "servers/hostkey-scan" &&
+        request.method() === "POST"
+      )
+        inspections++;
+    });
+    await page.getByRole("tab", { name: "Записанные сведения" }).click();
+    const recorded = await browser.get(api + "servers/" + id);
+    expect(recorded.status()).toBe(200);
+    const shown = await recorded.json();
+    expect(shown.endpoint_revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(shown.recorded_facts).toEqual({
+      os_id: "",
+      os_version: "",
+      kernel: "",
+      arch: "",
+    });
+    await page.getByRole("tab", { name: "Ключ узла" }).click();
+    const inspect = page.getByRole("button", { name: "Запросить отпечаток" });
+    await expect(inspect).toBeVisible();
+    expect(inspections).toBe(0);
+    // The visible card's endpoint changes through a separate request. A stale
+    // click must fail before any connection. The explicit refresh is read-only.
+    const reconfigured = await browser.patch(api + "servers/" + id, {
+      headers,
+      data: { port: 2333 },
+    });
+    expect(reconfigured.status()).toBe(200);
+    const staleResponse = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/hostkey-scan" &&
+        r.request().method() === "POST",
+    );
+    await inspect.click();
+    const stale = await staleResponse;
+    expect(stale.status()).toBe(409);
+    expect(stale.request().postDataJSON()).toEqual({
+      server_id: id,
+      endpoint_revision: shown.endpoint_revision,
+    });
+    expect((await stale.json()).error.code).toBe("conflict_state");
+    await expect(page.getByRole("alert")).toContainText(
+      "Данные адреса карточки устарели. Обновите карточку перед новым запросом.",
+    );
+    await expect(inspect).toHaveCount(0);
+    expect(inspections).toBe(1);
+    const refreshedResponse = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/" + id && r.request().method() === "GET",
+    );
+    await page
+      .getByRole("button", { name: "Обновить карточку", exact: true })
+      .click();
+    const refreshed = await refreshedResponse;
+    expect(refreshed.status()).toBe(200);
+    const fresh = await refreshed.json();
+    expect(fresh.port).toBe(2333);
+    expect(fresh.endpoint_revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(fresh.endpoint_revision).not.toBe(shown.endpoint_revision);
+    await expect(inspect).toBeVisible();
+    expect(inspections).toBe(1);
+    const inspection = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/hostkey-scan" &&
+        r.request().method() === "POST",
+    );
+    await inspect.click();
+    const refused = await inspection;
+    expect(refused.status()).toBe(403);
+    expect(refused.request().postDataJSON()).toEqual({
+      server_id: id,
+      endpoint_revision: fresh.endpoint_revision,
+    });
+    expect((await refused.json()).error.code).toBe("outbound_denied");
+    await expect(page.getByRole("alert")).toContainText(
+      "Политика панели не разрешает соединение с сохранённым адресом этой карточки.",
+    );
+    expect(inspections).toBe(2);
+    const untouched = await browser.get(api + "servers/" + id);
+    expect((await untouched.json()).status).toBe("unknown");
     expect(
       (
         await browser.delete(api + "servers/" + id, {

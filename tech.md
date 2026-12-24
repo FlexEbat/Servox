@@ -1,12 +1,14 @@
 # tech.md: Servox project specification
 
-**Version: v3** (2026-12-24)
+**Version: v4** (2026-12-24)
 
 **Based on template: t1**
 
 **Localization: deferred**
 
 Changelog:
+
+- v4: added tabbed catalog details, sanitized recorded facts and an opt-in single-target public host-key inspection bound to its displayed record revision, with terminal audit even on request cancellation. Kept the complete-stage boundary at 3; no remote enrollment, trust changes, authentication or command execution.
 
 - v3: the owner designated this English original as the sole source. Consolidated delivery status, licensing, toolchain, CI scope, the Signal Desk design and the available offline catalog. Future acceptance criteria remain intact.
 
@@ -53,7 +55,7 @@ This is the owner's English original, not a translation. The numbered plan descr
 | 1: secrets | A file-backed master key, explicit warning for the environment fallback, sealed storage, recovery-safe key rotation and log redaction. Online service and CLI use the same configured key; secret values do not belong in logs or Git. |
 | 2: accounts | One-time setup, local sign-in, TOTP and recovery codes, roles, profile, account management, step-up and session revocation. An expired session observed by the server stays revoked even if policy is relaxed later. |
 | 3: audit and identity | Audit chain, scoped bearer tokens, optional single sign-on, role mapping and scoped security settings. A token never gains new catalog access. Local sign-in can be disabled only after a fully verified, active administrator on the current provider configuration. See the [operator procedures in section 7](#audit-api-tokens-and-single-sign-on). |
-| 4: local server catalog only | S4.1 (catalog metadata) and S4.11 (maintenance) are covered. Only the local parts of S4.9, S4.10, S4.13 and S4.15 are available; S4.2–8, S4.12, S4.14 and S4.16–18 remain unimplemented. Section 7 defines the delivered offline contract. The full server-management stage is **not complete**. |
+| 4: catalog and constrained host-key inspection | S4.1 (catalog metadata) and S4.11 (maintenance) are covered. S4.2 is partial (one explicitly allowed saved endpoint, one negotiated public key, no trust change or scan); S4.9, S4.10, S4.13 and S4.15 remain partial (local forget, recorded state/facts, tabbed catalog). S4.3–8, S4.12, S4.14 and S4.16–18 remain unimplemented. Section 7 defines the available contract. The full server-management stage is **not complete**. |
 | Later stages and release | Not certified. No deployment, release, broad load acceptance, Rocky Linux run, or branch-protection change is implied by a green current-stage build. |
 
 **Known response-format exception:** ordinary API errors use the JSON envelope in section 7. A recovered handler panic discards buffered API headers/body, logs the request ID without the panic text and returns HTTP 500 with an empty body and the request ID in the header. Do not rely on JSON for this case; no partial response or stack trace is exposed.
@@ -150,6 +152,7 @@ Environment variables (contract, defaults in parentheses):
 | `SERVOX_ANSIBLE_BIN`             | path to `ansible-playbook` (searched in PATH)                                                                               |
 | `SERVOX_ANSIBLE_SANDBOX`         | `auto`, `required` or `off` (`auto`)                                                                                        |
 | `SERVOX_OUTBOUND_ALLOW_PRIVATE`  | `1`: allow the panel's outbound requests (webhook, OIDC, git) to private networks (`0`)                                     |
+| `SERVOX_HOSTKEY_TARGETS`        | optional exact private/loopback IP:port allowlist for manual public host-key inspection (default empty; at most 16 distinct canonical pairs) |
 | `SERVOX_LOG_LEVEL`, `SERVOX_LOG_FORMAT` | `info`; `json` or `text` (`json`)                                                                                    |
 
 Check commands. Task names are the same in any stack. Every task is run through `make`.
@@ -941,9 +944,9 @@ The browser's OIDC state cookie lasts 10 minutes, is HTTP-only, host-only, and S
 
 If the provider is unavailable, an authorized local operator with access to the private data directory and master key can run `servox admin enable-local-login` on the Servox machine and sign in with an existing active local administrator. The command restores the method; it does not create an account or print a credential.
 
-### Offline catalog: available behavior
+### Server catalog: available behavior
 
-The **Servers** catalog stores operator-entered metadata in Servox. Creating a card does not contact the address, verify a host, import credentials, start a terminal, or enqueue any remote work. A stored host is text, never an outbound link. This release intentionally does not implement remote enrollment or monitoring.
+The **Servers** catalog stores operator-entered metadata in Servox. Creating a card does not contact the address, verify a host, import credentials, start a terminal, or enqueue any remote work. A stored host is text, never an outbound link. An administrator may explicitly request one bounded public host-key inspection from a locally owned card if its exact endpoint is permitted by the owner-set allowlist. This does not enroll, authenticate to, alter, monitor or establish trust in a remote machine.
 
 #### Working with cards
 
@@ -957,6 +960,7 @@ Search matches literal text in names and addresses, including `%` and `_`; case 
 | Set/clear a local card's maintenance deadline | Operator |
 | Create/edit card metadata and sections | Administrator |
 | Forget a local card | Administrator, fresh step-up, exact current name |
+| Request a single public host-key inspection | Administrator, fresh step-up, locally owned card with an explicitly allowed endpoint |
 
 Access requires an authenticated, unrestricted browser session; the catalog does not expand the rights of previously issued API tokens. Existing origin and CSRF checks apply. The UI offers only permitted actions; the server always rechecks permissions.
 
@@ -968,17 +972,27 @@ All paths below are under `/api/v1`. IDs are canonical positive decimal **string
 
 - `GET /groups`; `POST /groups` or `PATCH /groups/{id}` with `name` and optional integer `position` (0–1,000,000); `DELETE /groups/{id}` detaches local cards and refuses if it would disturb managed data.
 - `GET /tags` lists assigned tags. Create, replace, or remove assignments using the card's `tags` array; unassigned tags are not independent records.
-- `GET /servers` accepts `group_id`, `country`, `tag`, `status` (recorded `offline` or `unknown`), `q`, `page` (one-based), and `limit` (default 20, maximum 200). `GET /servers/{id}` returns one card.
+- `GET /servers` accepts `group_id`, `country`, `tag`, `status` (recorded `offline` or `unknown`), `q`, `page` (one-based), and `limit` (default 20, maximum 200). `GET /servers/{id}` returns one card and a detail-only `recorded_facts` object with string fields `os_id`, `os_version`, `kernel` and `arch`; empty values mean unavailable. These are stored historical facts, never live state. List and mutation responses omit the object. A local detail also provides an opaque lowercase 64-hex `endpoint_revision` for the committed card snapshot (empty for managed records); collection and mutation responses omit it. It is an equality precondition, not an address, credential, trust proof or permission.
 - `POST /servers` requires `name`, `host`, `port`; optional fields are `group_id` (nullable), `country`, `description`, `tags`. A nonempty `PATCH /servers/{id}` changes only supplied fields. Credential, bastion, provisioning and computed-status fields are not accepted.
 - `PUT /servers/{id}/maintenance` requires `until` (RFC 3339 instant or `null`). `DELETE /servers/{id}` requires exactly the supported mode `forget` and `confirm_name`. Neither operation connects to a machine.
 
 Successful mutations and rejected requests enter the existing audit trail. Audit records contain the actor, action, stable numeric target where known and outcome, not the host, description, tags, request body or credentials.
 
+The detail view separates overview, recorded facts and maintenance into accessible tabs, with a manual key-inspection tab for eligible local administrators. The server sanitizes bounded historical fields, strips controls/escape sequences and only displays recognized OS/architecture identifiers and structured version/kernel releases. Unknown or invalid values are empty; raw peer errors, credentials and arbitrary diagnostic text do not appear in the facts. These checks cover the stored display projection; there is no remote ingestion pipeline or stored host-key trust replacement.
+
+#### Manual public host-key inspection
+
+By default no endpoints are allowed. The owner-controlled, startup-only `SERVOX_HOSTKEY_TARGETS` policy permits exact distinct literal private/loopback IP:port pairs. A request can select exactly one locally owned saved card, not submit an arbitrary address: `POST /servers/hostkey-scan` with exactly the selected card ID and displayed detail revision, `{"server_id":"<canonical positive decimal ID>","endpoint_revision":"<64 lowercase hex characters>"}`. A malformed revision is HTTP 400; a different committed revision is HTTP 409 `conflict_state` before connecting. The digest binds the raw saved name, address, port and creation/update timestamps to the stable ID; no request address or port is accepted. The chosen raw stored address and port must match a permitted exact pair; hostnames, public addresses, mapped/zoned aliases, unspecified, multicast, link-local and known metadata destinations are rejected. There is no DNS lookup or retargeting. The existing `ssh.deny_cidrs` takes precedence; invalid policy fails closed. An authenticated unrestricted administrator browser session with fresh step-up is required before reading the request, before the attempt, and before returning a result. Bearer credentials cannot call the endpoint.
+
+Only a single signed public key exchange is inspected, preferring ed25519 among the supported algorithms. The exchange stops before authentication; there are no login credentials, SSH sessions/channels, remote commands, remote changes, pin writes or automatic connection attempts. A successful response contains only `fingerprint` (SHA256 format) and `key_type`. It is a key offered during that one exchange, not a verified identity or new trust anchor. Compare independently before treating an offered key as meaningful. One inspection may be in flight, with a global ten-second cooldown after completion and an absolute ten-second operation deadline. No background retries occur. A missing, invalidated or stale revision clears any observation and requires an explicit refresh of the detail followed by a separate manual request. Refresh does not inspect a key.
+
+The audit trail records a numeric local-card intent before network I/O and records success or denial/error through the existing audit mechanism, without the selected address, port, revision, key material, fingerprint or peer error text. Only a known, authorized existing record is attached to its terminal event; unknown or unauthorized IDs are not recorded as targets. After a committed intent, a short independently bounded SQLite audit write may outlive a canceled request (audit HTTP status 499 for client cancellation, 504 for deadline expiry). This does not resume a connection, authorization or other work. SQLite transactions do not span network I/O; after the proof, authorization, policy, the exact saved endpoint and its record revision are rechecked before releasing any result. Errors are fixed categories: `outbound_denied`, `step_up_required`, `forbidden`, `not_found`, `conflict_state`, `rate_limited`, `hostkey_check_failed` or the regular input/session errors. A failed handshake is HTTP 502 and exposes no peer free text. No result or operational status is persisted.
+
 #### Verification boundary
 
-`make inventory-check` exercises the offline metadata, filtering and maintenance contracts, the permission and audit paths, and rollback on storage errors. The GitHub browser job also opens the actual application on loopback with ephemeral test data. These checks cover S4.1 and S4.11. Only the local metadata aspects of S4.9 (forget), S4.10 (stored status), S4.13 (display) and S4.15 (catalog screens) are available, not those criteria in full.
+`make inventory-check` exercises metadata, filtering, maintenance, permission and audit paths, safe recorded facts, exact endpoint allowlisting, stale-snapshot denial and cancellation-safe audit, one public-key handshake against synthetic IPv4 loopback fixtures, and rollback on storage errors. Canonical IPv6 literal and deny rules are unit-tested; a live IPv6 handshake is not yet certified. The GitHub browser job also opens the actual application on loopback with ephemeral test data. These checks cover S4.1 and S4.11. S4.2 (one opt-in signed key inspection), S4.9 (local forget), S4.10 (stored status), S4.13 (stored display) and S4.15 (catalog tabs) are partial, not completed criteria.
 
-S4.2–8, S4.12, S4.14 and S4.16–18 are not implemented. There is no fingerprint scan, remote provisioning/key management, connection pool, polling or bastion support. The required complete-stage CI boundary remains **3**. The separate whole-project trace intentionally reports missing future work instead of treating this scoped inventory as a complete server-management stage.
+S4.3–8, S4.12, S4.14 and S4.16–18 are not implemented. There is no broad fingerprint scan, remote provisioning/key management, trust or pin acceptance, connection pool, polling or bastion support. The required complete-stage CI boundary remains **3**. The separate whole-project trace intentionally reports missing future work instead of treating this scoped inventory as a complete server-management stage.
 
 ---
 
@@ -2066,7 +2080,7 @@ The permission matrix (a frozen contract of section 4; checked on the server in 
 | own profile, password, 2FA, sessions                                                       | yes    | yes      | yes   |
 | own API tokens (role not higher than one's own)                                            | viewer token only | yes | yes |
 
-The panel's outbound requests (webhook, Telegram, Matrix, OIDC, git, downloading `node_exporter`, TLS checks) go only through `netguard`. SSH to servers is a separate circuit with its own list of forbidden addresses `ssh.deny_cidrs`.
+The panel's outbound requests (webhook, Telegram, Matrix, OIDC, git, downloading `node_exporter`, TLS checks) go only through `netguard`. SSH to servers is a separate circuit with its own list of forbidden addresses `ssh.deny_cidrs`. The only currently available SSH operation is the explicitly authorized public-key inspection in section 7, with the exact startup allowlist on top of that deny list and no authentication or remote changes.
 
 Linter rules (exact settings in `.golangci.yml` and the ESLint config):
 

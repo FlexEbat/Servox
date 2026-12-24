@@ -92,7 +92,7 @@ func (s *Service) authorized(ctx context.Context, raw, op string, act func(*stor
 			if rank(u.Role) < rank(minRole) {
 				return deny(403, "forbidden")
 			}
-			if op == "servers.forget" {
+			if op == "servers.forget" || op == "servers.hostkey" {
 				if e := a.requireStep(); e != nil {
 					return e
 				}

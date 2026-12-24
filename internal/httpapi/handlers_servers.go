@@ -19,6 +19,7 @@ var inventoryRoutes = []route{
 	{"GET", "tags", "tags.list", "", ""},
 	{"GET", "servers", "servers.list", "", ""}, {"POST", "servers", "servers.create", serverFields, "server.create"}, {"GET", "servers/{id}", "servers.get", "", ""}, {"PATCH", "servers/{id}", "servers.patch", serverFields, "server.update"}, {"DELETE", "servers/{id}", "servers.forget", "mode confirm_name", "server.forget"},
 	{"PUT", "servers/{id}/maintenance", "servers.maintenance", "until", "server.maintenance"},
+	{"POST", "servers/hostkey-scan", "servers.hostkey", "server_id endpoint_revision", "server.hostkey_check"},
 }
 
 func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {

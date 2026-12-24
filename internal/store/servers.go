@@ -57,16 +57,27 @@ const protectedInventoryGroup = `SELECT EXISTS(SELECT 1 FROM server s WHERE s.gr
 
 // The catalog reports recorded offline state only; it has no network activity.
 const inventoryStatus = `CASE s.status WHEN 'offline' THEN 'offline' ELSE 'unknown' END`
-const inventoryColumns = `SELECT s.id,s.name,s.host,s.port,s.group_id,s.country,s.description,` + inventoryStatus + `,
- NULLIF(s.maintenance_until,''),(SELECT json_group_array(tag ORDER BY tag) FROM server_tag t WHERE t.server_id=s.id),(` + localInventoryRow + `) FROM server s`
+const inventoryFields = `s.id,s.name,s.host,s.port,s.group_id,s.country,s.description,` + inventoryStatus + `,
+ NULLIF(s.maintenance_until,''),(SELECT json_group_array(tag ORDER BY tag) FROM server_tag t WHERE t.server_id=s.id),(` + localInventoryRow + `)`
+const inventoryColumns = `SELECT ` + inventoryFields + ` FROM server s`
+const inventoryDetailColumns = `SELECT ` + inventoryFields + `, s.os_id,s.os_version,s.kernel,s.arch,s.created_at,s.updated_at FROM server s`
 const catalogWhere = ` WHERE (?1=0 OR s.group_id=?1) AND (?2='' OR s.country=?2)
  AND (?3='' OR EXISTS(SELECT 1 FROM server_tag t WHERE t.server_id=s.id AND t.tag=?3))
  AND (?4='' OR ` + inventoryStatus + `=?4) AND (?5='' OR instr(servox_fold(s.name),?5)>0 OR instr(servox_fold(s.host),?5)>0)`
 
 func scanInventory(row scanner) (InventoryServer, error) {
+	return scanInventoryRow(row, nil)
+}
+func scanInventoryRow(row scanner, detail *InventoryDetail) (InventoryServer, error) {
 	var s InventoryServer
 	var tags string
-	e := row.Scan(&s.ID, &s.Name, &s.Host, &s.Port, &s.GroupID, &s.Country, &s.Description, &s.Status, &s.MaintenanceUntil, &tags, &s.InventoryOnly)
+	fields := []any{&s.ID, &s.Name, &s.Host, &s.Port, &s.GroupID, &s.Country, &s.Description, &s.Status, &s.MaintenanceUntil, &tags, &s.InventoryOnly}
+	var created, updated string
+	if detail != nil {
+		facts := &detail.RecordedFacts
+		fields = append(fields, &facts.OSID, &facts.OSVersion, &facts.Kernel, &facts.Arch, &created, &updated)
+	}
+	e := row.Scan(fields...)
 	if errors.Is(e, sql.ErrNoRows) {
 		return s, ErrInventoryNotFound
 	}
@@ -83,6 +94,9 @@ func scanInventory(row scanner) (InventoryServer, error) {
 			s.Tags = append(s.Tags, tag)
 		}
 	}
+	if detail != nil && s.InventoryOnly {
+		detail.EndpointRevision = endpointRevision(s.ID, s.Name, s.Host, s.Port, created, updated)
+	}
 	s.Name = validate.SafeDisplay(s.Name)
 	s.Host = validate.SafeDisplay(s.Host)
 	s.Description = validate.SafeDisplay(s.Description)
@@ -96,6 +110,43 @@ func scanInventory(row scanner) (InventoryServer, error) {
 	}
 	return s, nil
 }
+
+// Only the detail route reads the narrow historical fields. Raw diagnostics,
+// credential data and live connectivity never belong to this projection.
+func (t *AuthTx) InventoryDetail(id int64) (InventoryDetail, error) {
+	var v InventoryDetail
+	rec, e := scanInventoryRow(t.db.QueryRowContext(t.ctx, inventoryDetailColumns+" WHERE s.id=?", id), &v)
+	if e != nil {
+		return InventoryDetail{}, e
+	}
+	v.InventoryServer = rec
+	v.RecordedFacts.OSID = validate.RecordedFact("os_id", v.RecordedFacts.OSID)
+	v.RecordedFacts.OSVersion = validate.RecordedFact("os_version", v.RecordedFacts.OSVersion)
+	v.RecordedFacts.Kernel = validate.RecordedFact("kernel", v.RecordedFacts.Kernel)
+	v.RecordedFacts.Arch = validate.RecordedFact("arch", v.RecordedFacts.Arch)
+	return v, nil
+}
+
+// Unlike the display projection, return the original address; stripping a
+// hidden character must never turn a stored invalid host into a dial target.
+func (t *AuthTx) InventoryHostKeyTarget(id int64) (HostKeyTarget, error) {
+	var v HostKeyTarget
+	var name, created, updated string
+	var local bool
+	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,("+localInventoryRow+") FROM server s WHERE s.id=?", id).Scan(&name, &v.Host, &v.Port, &created, &updated, &local)
+	if errors.Is(e, sql.ErrNoRows) {
+		return HostKeyTarget{}, ErrInventoryNotFound
+	}
+	if e != nil {
+		return HostKeyTarget{}, e
+	}
+	if !local {
+		return HostKeyTarget{}, ErrInventoryConflict
+	}
+	v.Revision = endpointRevision(id, name, v.Host, v.Port, created, updated)
+	return v, nil
+}
+
 func (t *AuthTx) InventoryServer(id int64) (InventoryServer, error) {
 	return scanInventory(t.db.QueryRowContext(t.ctx, inventoryColumns+" WHERE s.id=?", id))
 }

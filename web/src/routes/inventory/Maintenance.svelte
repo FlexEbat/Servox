@@ -5,8 +5,15 @@
   import { api } from "../../lib/api";
   import { tr } from "../identity/model";
   import { durationISO, issue, type Server } from "./model";
-  let { item, changed }: { item: Server; changed: (v: Server) => void } =
-    $props();
+  let {
+    item,
+    changed,
+    onbusy,
+  }: {
+    item: Server;
+    changed: (v: Server) => void;
+    onbusy?: (busy: boolean) => void;
+  } = $props();
   let until = $state(""),
     error = $state(""),
     bad = $state(false),
@@ -26,6 +33,7 @@
       return;
     }
     saving = true;
+    onbusy?.(true);
     try {
       const r = await api<Server>("/servers/" + item.id + "/maintenance", {
         method: "PUT",
@@ -41,6 +49,7 @@
       bad = f.field === "until";
     } finally {
       saving = false;
+      onbusy?.(false);
     }
     if (bad) {
       await tick();

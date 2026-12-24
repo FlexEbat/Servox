@@ -104,6 +104,7 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 		{"PATCH", "servers/999", admin, 400},
 		{"DELETE", "servers/999", admin, 403},
 		{"PUT", "servers/999/maintenance", operator, 400},
+		{"POST", "servers/hostkey-scan", admin, 403},
 	}
 	t.Run("BUG-40: every registered route has one explicit permission case", func(t *testing.T) {
 		seen := make(map[string]bool, len(cases))

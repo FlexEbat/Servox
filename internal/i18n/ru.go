@@ -33,6 +33,7 @@ var ru = map[string]string{
 	"error.os_unsupported":               "Операционная система не поддерживается",
 	"error.privilege_required":           "Недостаточно прав для этой операции",
 	"error.server_busy":                  "Сервер занят",
+	"error.hostkey_check_failed":         "Не удалось проверить ключ узла",
 	"error.host_key_mismatch":            "Ключ узла не совпадает с сохранённым",
 	"error.auth_failed":                  "Не удалось пройти аутентификацию",
 	"error.unreachable":                  "Сервер недоступен",
