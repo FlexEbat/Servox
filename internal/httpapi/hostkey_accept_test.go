@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"net/netip"
 	"servox/internal/audit"
@@ -97,6 +98,112 @@ func TestVerifiedAccessRequiresActualTLSAndBoundedBody(t *testing.T) {
 			}
 		} else if e == nil || auth.MapError(e).Status != tc.status {
 			t.Errorf("expected input status %d", tc.status)
+		}
+	}
+}
+
+// Retain the application's physical Read destination slices in this synthetic
+// probe so the test can check that even the overflow byte and partial reads
+// were wiped, rather than only the last copy returned by a growing reader.
+type accessIngressProbe struct {
+	remaining string
+	count     int
+	chunks    [][]byte
+	closed    bool
+}
+
+func (p *accessIngressProbe) Read(dst []byte) (int, error) {
+	if p.remaining == "" {
+		return 0, io.EOF
+	}
+	n := copy(dst, p.remaining)
+	p.remaining = p.remaining[n:]
+	p.count += n
+	p.chunks = append(p.chunks, dst[:n])
+	return n, nil
+}
+func (p *accessIngressProbe) Close() error { p.closed = true; return nil }
+func TestVerifiedAccessIngressBoundAndWipe(t *testing.T) {
+	t.Run("BUG-49: physical credential ingress bound and wipe", func(t *testing.T) {
+		for _, tc := range []struct {
+			label, origin, cookie, body string
+			limit, length               int64
+			csrf                        bool
+			want, read                  int
+		}{
+			{"chunked route cap", "https://panel.invalid", "owner", strings.Repeat("x", 102400), 1048576, -1, true, 413, 32769},
+			{"chunked smaller global cap", "https://panel.invalid", "owner", strings.Repeat("x", 8192), 4096, -1, true, 413, 4097},
+			{"declared route cap", "https://panel.invalid", "owner", strings.Repeat("x", 102400), 1048576, 102400, true, 413, 0},
+			{"chunked exact route cap", "https://panel.invalid", "owner", strings.Repeat("x", 32768), 1048576, -1, true, 400, 32768},
+			{"chunked malformed body", "https://panel.invalid", "owner", `{"password":"fixture-probe","password":"duplicate"}`, 1048576, -1, true, 400, len(`{"password":"fixture-probe","password":"duplicate"}`)},
+			{"unauthenticated", "https://panel.invalid", "", strings.Repeat("x", 102400), 1048576, -1, true, 401, 0},
+			{"stale step", "https://panel.invalid", "stale", strings.Repeat("x", 102400), 1048576, -1, true, 403, 0},
+			{"wrong role", "https://panel.invalid", "observer", strings.Repeat("x", 102400), 1048576, -1, true, 403, 0},
+			{"insecure", "http://panel.invalid", "owner", strings.Repeat("x", 102400), 1048576, -1, true, 403, 0},
+			{"csrf", "https://panel.invalid", "owner", strings.Repeat("x", 102400), 1048576, -1, false, 403, 0},
+		} {
+			t.Run(tc.label, func(t *testing.T) {
+				f := catalogHTTPWithLimit(t, tc.limit)
+				p := &accessIngressProbe{remaining: tc.body}
+				r := httptest.NewRequest("POST", tc.origin+"/api/v1/servers/1/verify-access", p)
+				r.ContentLength = tc.length
+				r.Header.Set("Origin", tc.origin)
+				if tc.csrf {
+					r.Header.Set("X-Servox-Request", "1")
+				}
+				if tc.cookie != "" {
+					r.Header.Set("Cookie", "__Host-servox_session=catalog-fixture-"+tc.cookie)
+				}
+				w := httptest.NewRecorder()
+				f.handler.ServeHTTP(w, r)
+				if w.Header().Get("Connection") != "close" {
+					t.Fatal("HTTP/1 credential request could reuse unread body")
+				}
+				if w.Code != tc.want || p.count != tc.read || !p.closed {
+					t.Errorf("status %d/%d, bytes %d/%d, closed %t", w.Code, tc.want, p.count, tc.read, p.closed)
+				}
+				for _, chunk := range p.chunks {
+					for _, v := range chunk {
+						if v != 0 {
+							t.Fatal("owned ingress destination remained unwiped")
+						}
+					}
+				}
+			})
+		}
+	})
+}
+
+type accessPartialRead struct {
+	data     []byte
+	err      error
+	observed []byte
+}
+
+func (p *accessPartialRead) Read(dst []byte) (int, error) {
+	n := copy(dst, p.data)
+	p.observed = dst[:n]
+	return n, p.err
+}
+func (p *accessPartialRead) Close() error { return nil }
+func TestVerifiedAccessPartialReadScrub(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		err  error
+		ok   bool
+	}{
+		{"{}", io.EOF, true}, {"", nil, false}, {"{\"password\":\"sample", io.ErrUnexpectedEOF, false},
+	} {
+		p := &accessPartialRead{data: []byte(tc.data), err: tc.err}
+		r := httptest.NewRequest("POST", "https://panel.invalid/api/v1/servers/1/verify-access", p)
+		_, e := readAccessInput(r, route{fields: "password"}, "1")
+		if (e == nil) != tc.ok {
+			t.Fatal("partial body accepted or valid EOF rejected")
+		}
+		for _, b := range p.observed {
+			if b != 0 {
+				t.Fatal("partial ingress not wiped")
+			}
 		}
 	}
 }

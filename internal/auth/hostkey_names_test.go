@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"servox/internal/audit"
 	"servox/internal/sshx"
 	"servox/internal/store"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -118,4 +120,75 @@ func TestHostKeyNameRechecksAuthorizationAfterResolver(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHostKeyDNSObservationAndAuditAtomic(t *testing.T) {
+	t.Run("BUG-48: DNS observation and terminal audit commit together", func(t *testing.T) {
+		for _, fail := range []bool{false, true} {
+			t.Run(strconv.FormatBool(fail), func(t *testing.T) {
+				l := fixture(t)
+				_, session := elevated(l)
+				card := hostKeyCard(l, "fixture.example", 12222)
+				target := netip.MustParseAddrPort("127.0.0.1:12222")
+				fake := &syntheticInspection{target: target, run: func() (sshx.HostKey, error) { t.Fatal("DNS failure reached SSH"); return sshx.HostKey{}, nil }}
+				l.hostKeys = fake
+				l.ConfigureHostKeyNames(map[string]netip.AddrPort{"fixture.example:12222": target})
+				calls := 0
+				l.hostNames.resolver = syntheticDNS(func(context.Context, string, string) ([]netip.Addr, error) {
+					calls++
+					if fail {
+						if e := l.fault("audit-write"); e != nil {
+							t.Fatal(e)
+						}
+					}
+					return nil, errors.New("synthetic-resolver-canary")
+				})
+				ctx := AuditContext(t.Context(), "server.hostkey_check", "", "192.0.2.1")
+				_, e := l.CheckHostKey(ctx, session, func() (Input, error) { return keyInput(l, card.ID), nil })
+				if e == nil {
+					t.Fatal("DNS failure accepted")
+				}
+				wantStatus := "offline"
+				wantCode := 502
+				wantTerminal := 1
+				if fail {
+					wantStatus = "unknown"
+					wantCode = 500
+					wantTerminal = 0
+				}
+				if MapError(e).Status != wantCode {
+					t.Errorf("expected %d, got %d", wantCode, MapError(e).Status)
+				}
+				l.tx(func(tx *store.AuthTx) error {
+					v, e := tx.InventoryDetail(card.ID)
+					if v.Status != wantStatus {
+						t.Errorf("state %s expected %s", v.Status, wantStatus)
+					}
+					return e
+				})
+				_, committed, e := l.db.ListAudit(t.Context(), audit.Filter{Action: "server.hostkey_check"}, store.Page{Limit: 10})
+				if e != nil || committed != wantTerminal {
+					t.Fatalf("terminal events before middleware %d, expected %d", committed, wantTerminal)
+				}
+				// Same call that the HTTP middleware makes after an unsuccessful handler.
+				if e = l.FailedAudit(ctx, wantCode); (e != nil) != fail {
+					t.Errorf("unexpected terminal audit result: %v", e)
+				}
+				intents, n, e := l.db.ListAudit(t.Context(), audit.Filter{Action: "server.hostkey_check_started"}, store.Page{Limit: 10})
+				if e != nil || n != 1 || intents[0].ServerID != card.ID {
+					t.Fatal("committed intent lost")
+				}
+				results, n, e := l.db.ListAudit(t.Context(), audit.Filter{Action: "server.hostkey_check"}, store.Page{Limit: 10})
+				if e != nil || n != wantTerminal {
+					t.Fatalf("terminal events %d, expected %d", n, wantTerminal)
+				}
+				if !fail && (results[0].ServerID != card.ID || results[0].Details.Status != 502 || results[0].Result != "error") {
+					t.Fatal("terminal DNS result not linked")
+				}
+				if calls != 1 || fake.calls != 0 {
+					t.Fatal("operation repeated")
+				}
+			})
+		}
+	})
 }

@@ -65,7 +65,12 @@ func (s *Service) resolveForInspection(ctx context.Context, session, op string, 
 			return e
 		}
 		if !matches {
-			return t.RecordDNSOffline(id, revision)
+			if e := t.RecordDNSOffline(id, revision); e != nil {
+				return e
+			}
+			// The recorded observation and its fixed terminal event are
+			// inseparable. A failed audit write rolls the status change back.
+			return s.event(t, withTarget(ctx, "server", id), "", "error", 502)
 		}
 		return nil
 	})
@@ -73,6 +78,7 @@ func (s *Service) resolveForInspection(ctx context.Context, session, op string, 
 		return e
 	}
 	if !matches {
+		markTerminalAuditCommitted(ctx)
 		return deny(502, "unreachable")
 	}
 	return nil

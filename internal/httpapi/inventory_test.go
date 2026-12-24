@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
@@ -27,9 +28,14 @@ type catalogFixture struct {
 	callCtx func(ctx context.Context, m, path, body, cookie string) *httptest.ResponseRecorder
 	db      *store.Store
 	logs    *bytes.Buffer
+	handler http.Handler
 }
 
 func catalogHTTP(t *testing.T, targets ...netip.AddrPort) catalogFixture {
+	t.Helper()
+	return catalogHTTPWithLimit(t, 4096, targets...)
+}
+func catalogHTTPWithLimit(t *testing.T, limit int64, targets ...netip.AddrPort) catalogFixture {
 	t.Helper()
 	db := testutil.Storage(t)
 	key := secrets.New(make([]byte, 32))
@@ -65,7 +71,7 @@ func catalogHTTP(t *testing.T, targets ...netip.AddrPort) catalogFixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	h := New(Options{Auth: svc, MaxBodyBytes: 4096, Log: slog.New(slog.NewJSONHandler(logs, nil))})
+	h := New(Options{Auth: svc, MaxBodyBytes: limit, Log: slog.New(slog.NewJSONHandler(logs, nil))})
 	send := func(ctx context.Context, m, path, body, cookie string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(m, "https://panel.invalid/api/v1/"+path, strings.NewReader(body)).WithContext(ctx)
 		r.RemoteAddr = "192.0.2.12:4400"
@@ -82,7 +88,7 @@ func catalogHTTP(t *testing.T, targets ...netip.AddrPort) catalogFixture {
 	}
 	return catalogFixture{func(m, path, body, cookie string) *httptest.ResponseRecorder {
 		return send(t.Context(), m, path, body, cookie)
-	}, send, db, logs}
+	}, send, db, logs, h}
 }
 func TestS4_1CatalogHTTPRolesAuditAndLiteralSearch(t *testing.T) {
 	f := catalogHTTP(t)

@@ -100,25 +100,43 @@ func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {
 	return in, e
 }
 
-// Bound credential JSON independently of the global API body limit. Wipe
-// the mutable payload even on parse errors; never log parser diagnostics.
+const maxAccessBody = 32 * 1024
+
+// The middleware enforces min(global, maxAccessBody) at ingress. This path
+// runs only after transport/session authorization, and reads directly into a
+// single bounded owned buffer. The full allocation, including any overflow
+// byte or partial read, is wiped on every outcome. No growing ReadAll copies.
 func readAccessInput(r *http.Request, rt route, id string) (auth.Input, error) {
 	in := auth.Input{ID: id}
 	if r.URL.RawQuery != "" {
 		return in, badField("")
 	}
-	const maxAccessBody = 32768
-	raw, e := io.ReadAll(io.LimitReader(r.Body, maxAccessBody+1))
+	raw := make([]byte, maxAccessBody+1)
 	defer clear(raw)
-	if e != nil {
-		return in, parseError(e)
-	}
-	if len(raw) > maxAccessBody {
-		return in, &auth.Fault{Status: 413, Code: "body_too_large"}
-	}
-	if !utf8.Valid(raw) {
+	n := 0
+	if r.Body == nil {
 		return in, badField("")
 	}
-	in.Identity, e = objectInput(bytes.NewReader(raw), rt.fields)
+	for n < len(raw) {
+		count, e := r.Body.Read(raw[n:])
+		n += count
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return in, parseError(e)
+		}
+		if count == 0 {
+			return in, badField("")
+		}
+	}
+	if n > maxAccessBody {
+		return in, &auth.Fault{Status: 413, Code: "body_too_large"}
+	}
+	if !utf8.Valid(raw[:n]) {
+		return in, badField("")
+	}
+	var e error
+	in.Identity, e = objectInput(bytes.NewReader(raw[:n]), rt.fields)
 	return in, e
 }

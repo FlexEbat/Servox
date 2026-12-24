@@ -164,6 +164,15 @@ func middleware(o Options, next http.Handler) http.Handler {
 		w.Header().Set("X-Request-ID", id)
 		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, id))
 		rt, entity, known := matchRoute(r.URL.Path, r.Method)
+		credentialInput := known && rt.op == "servers.access.verify"
+		if credentialInput && r.ProtoMajor == 1 {
+			// A denied or oversized HTTP/1 credential body must not be drained
+			// for keep-alive. Prevent connection reuse, then expire the read
+			// deadline before the deferred original body close. TLS/HTTP may
+			// already have buffered wire data; this is not a network byte claim.
+			w.Header().Set("Connection", "close")
+			defer func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()) }()
+		}
 		auditOn := known && rt.op != "" && o.Auth != nil
 		if auditOn {
 			if rt.op == "servers.hostkey.accept" || rt.op == "servers.access.verify" {
@@ -195,15 +204,19 @@ func middleware(o Options, next http.Handler) http.Handler {
 				return
 			}
 		}
-		if r.ContentLength > o.MaxBodyBytes {
+		bodyLimit := o.MaxBodyBytes
+		if credentialInput {
+			bodyLimit = min(bodyLimit, maxAccessBody)
+		}
+		if r.ContentLength > bodyLimit {
 			fail(http.StatusRequestEntityTooLarge, "body_too_large")
 			return
 		}
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, o.MaxBodyBytes)
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 			// Content-Length is absent for chunked requests. Check the same limit
 			// even if the selected handler does not need to decode the body.
-			if r.ContentLength < 0 {
+			if r.ContentLength < 0 && !credentialInput {
 				data, err := io.ReadAll(r.Body)
 				if err != nil {
 					var large *http.MaxBytesError
