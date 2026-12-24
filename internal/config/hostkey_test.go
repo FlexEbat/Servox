@@ -57,3 +57,31 @@ func TestHostKeyAllowlistDefaultDeny(t *testing.T) {
 		t.Fatal("unbounded target list")
 	}
 }
+
+func TestHostKeyNamesExplicitMapping(t *testing.T) {
+	for _, tc := range []struct {
+		names, targets string
+		ok             bool
+	}{
+		{"", "", true}, {"fixture.example:2222=127.0.0.1:2222", "127.0.0.1:2222", true}, {"fixture.example:2222=[::1]:2222", "[::1]:2222", true},
+		{"fixture.example:2222=127.0.0.1:2222", "", false}, {"fixture.example:2222=127.0.0.1:2223", "127.0.0.1:2223", false}, {"Fixture.example:2222=127.0.0.1:2222", "127.0.0.1:2222", false}, {"[fixture.example]:2222=127.0.0.1:2222", "127.0.0.1:2222", false}, {"fixture.example.:2222=127.0.0.1:2222", "127.0.0.1:2222", false}, {"*.example:2222=127.0.0.1:2222", "127.0.0.1:2222", false}, {"fixture.example:02222=127.0.0.1:2222", "127.0.0.1:2222", false}, {"fixture.example:2222", "127.0.0.1:2222", false},
+		{"fixture.example:2222=127.0.0.1:2222,fixture.example:2222=127.0.0.1:2222", "127.0.0.1:2222", false},
+		{strings.Repeat("x.example:22=127.0.0.1:22,", 16) + "y.example:22=127.0.0.1:22", "127.0.0.1:22", false},
+	} {
+		c, e := Load(func(k string) string {
+			switch k {
+			case "SERVOX_HOSTKEY_NAMES":
+				return tc.names
+			case "SERVOX_HOSTKEY_TARGETS":
+				return tc.targets
+			}
+			return ""
+		})
+		if (e == nil) != tc.ok {
+			t.Fatal("wrong exact DNS mapping validation", e)
+		}
+		if tc.ok && tc.names != "" && len(c.HostKeyNames) != 1 {
+			t.Fatal("mapping not preserved")
+		}
+	}
+}

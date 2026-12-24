@@ -118,6 +118,9 @@ func requestIP(r *http.Request, o Options) string {
 	return ip.String()
 }
 func readInput(r *http.Request, rt route, id string) (auth.Input, error) {
+	if rt.op == "servers.access.verify" {
+		return readAccessInput(r, rt, id)
+	}
 	if auth.InventoryRole(rt.op) != "" {
 		return readInventory(r, rt, id)
 	}
@@ -283,6 +286,14 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 			}
 		} else if rt.op == "servers.hostkey" {
 			result, e = s.CheckHostKey(ctx, readCookie(r, "servox_session", secure), input)
+		} else if rt.op == "servers.hostkey.accept" {
+			result, e = s.AcceptHostKey(ctx, readCookie(r, "servox_session", secure), input)
+		} else if rt.op == "servers.access.verify" {
+			if !credentialTransport(r, o) {
+				e = &auth.Fault{Status: 403, Code: "forbidden"}
+			} else {
+				result, e = s.VerifyServerAccess(ctx, readCookie(r, "servox_session", secure), input)
+			}
 		} else if rt.op == "settings.oidc.test" {
 			result, e = s.TestOIDC(ctx, readCookie(r, "servox_session", secure), input)
 		} else {
@@ -335,4 +346,11 @@ func deliverAuth(w http.ResponseWriter, op string, result auth.Result, secure bo
 		}
 		_ = json.NewEncoder(w).Encode(result.Data)
 	}
+}
+
+// The configured public URL alone does not prove that the credential request
+// actually arrived over TLS. Only direct TLS or a trusted proxy's exact claim.
+func credentialTransport(r *http.Request, o Options) bool {
+	claims := r.Header.Values("X-Forwarded-Proto")
+	return r.TLS != nil || o.BehindProxy && trustedPeer(r.RemoteAddr, o.TrustedProxies) && len(claims) == 1 && strings.EqualFold(claims[0], "https")
 }

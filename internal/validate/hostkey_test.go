@@ -50,3 +50,38 @@ func TestEndpointRevisionIsCanonicalOpaqueDigest(t *testing.T) {
 		}
 	}
 }
+
+func TestHostFingerprintAndType(t *testing.T) {
+	valid := "SHA256:" + strings.Repeat("A", 43)
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{valid, true}, {"SHA256:" + strings.Repeat("A", 42) + "B", false}, {"SHA256:" + strings.Repeat("?", 43), false}, {valid + "=", false}, {"sha256:" + strings.Repeat("A", 43), false}, {"", false}, {"SHA256:A", false},
+	} {
+		if HostFingerprint(tc.value) != tc.want {
+			t.Error("wrong public fingerprint validation")
+		}
+	}
+	for _, v := range []string{"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa"} {
+		if !HostKeyType(v) {
+			t.Fatal("supported type rejected")
+		}
+	}
+	if HostKeyType("ssh-dss") || HostKeyType("") {
+		t.Fatal("unsupported type admitted")
+	}
+}
+
+func TestHostKeyDNSNameExact(t *testing.T) {
+	for _, v := range []string{"fixture.example", "test-1.private", "xn--bcher-kva.example"} {
+		if !HostKeyDNSName(v) {
+			t.Fatal("canonical name refused")
+		}
+	}
+	for _, v := range []string{"", "localhost", "Fixture.example", "x.example.", "*.example", "x/y.example", "x.1", "127.0.0.1", "a\\.b", "a.é", "-a.example", "a..example", strings.Repeat("x", 254) + ".a"} {
+		if HostKeyDNSName(v) {
+			t.Fatal("ambiguous or invalid name admitted", v)
+		}
+	}
+}

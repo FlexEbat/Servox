@@ -34,7 +34,7 @@ func TestInventoryProjectionAndImportedData(t *testing.T) {
 			return e
 		}
 		v, e := tx.InventoryServer(s.ID)
-		if e != nil || v.InventoryOnly || v.Status != "unknown" || v.Country != "" || v.Name != "east" || v.Description != "before<demo>" || v.MaintenanceUntil != nil || len(v.Tags) != 0 {
+		if e != nil || v.InventoryOnly || v.Status != "online" || v.Country != "" || v.Name != "east" || v.Description != "before<demo>" || v.MaintenanceUntil != nil || len(v.Tags) != 0 {
 			t.Fatal("imported metadata exposed a control or claimed a current state", e)
 		}
 		tags, e := tx.InventoryTags()

@@ -17,6 +17,7 @@ var (
 	ErrInventoryConflict     = errors.New("inventory is not locally editable")
 	ErrInventoryConfirmation = errors.New("confirmation_required")
 	ErrInventoryBusy         = errors.New("server_busy")
+	ErrInventoryJumpInUse    = errors.New("jump_in_use")
 )
 
 type InventoryValidation struct{ Code validate.Code }
@@ -39,11 +40,15 @@ type InventoryFilter struct {
 // A marker issued in the creating transaction distinguishes a deliberately
 // offline card from an existing managed row, even when both are "unknown".
 // Check for operational state using existence only; never load credentials.
-const localInventoryRow = `EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.card.'||s.id AND m.value='v1')
+const localInventoryRow = `(EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.card.'||s.id AND m.value='v1')
+ AND s.host_key_fingerprint='' AND s.host_key_type='' AND s.host_key_pinned_at='' AND s.status IN ('offline','unknown')
+ OR EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.card.'||s.id AND m.value='v2')
+ AND s.host_key_fingerprint<>'' AND s.host_key_type<>'' AND s.host_key_pinned_at<>'' AND s.status IN ('offline','unknown','host_key_mismatch'))
+
  AND s.privilege_mode='none' AND s.terminal_enabled=0 AND s.exporter_state='none' AND s.exporter_version=''
- AND s.host_key_fingerprint='' AND s.host_key_type='' AND s.host_key_pinned_at='' AND s.jump_server_id IS NULL
- AND s.status IN ('offline','unknown') AND s.os_id='' AND s.os_version='' AND s.kernel='' AND s.arch=''
- AND s.last_error='' AND s.last_seen_at=''
+ AND s.jump_server_id IS NULL
+ AND s.os_id='' AND s.os_version='' AND s.kernel='' AND s.arch=''
+ AND (s.last_error='' OR (s.status='host_key_mismatch' AND s.last_error='host_key_mismatch') OR (s.status='offline' AND s.last_error='dns_unreachable')) AND s.last_seen_at=''
  AND NOT EXISTS(SELECT 1 FROM server_credential c WHERE c.server_id=s.id)
  AND NOT EXISTS(SELECT 1 FROM server b WHERE b.jump_server_id=s.id)
  AND NOT EXISTS(SELECT 1 FROM host_check h WHERE h.server_id=s.id)
@@ -55,12 +60,12 @@ const protectedInventoryGroup = `SELECT EXISTS(SELECT 1 FROM server s WHERE s.gr
  OR EXISTS(SELECT 1 FROM variable v WHERE v.scope_type='group' AND v.scope_id=?1)
  OR EXISTS(SELECT 1 FROM metric_policy p WHERE p.scope_type='group' AND p.scope_id=?1)`
 
-// The catalog reports recorded offline state only; it has no network activity.
-const inventoryStatus = `CASE s.status WHEN 'offline' THEN 'offline' ELSE 'unknown' END`
+// The catalog reports the stored enum, never a new live connectivity claim.
+const inventoryStatus = `s.status`
 const inventoryFields = `s.id,s.name,s.host,s.port,s.group_id,s.country,s.description,` + inventoryStatus + `,
  NULLIF(s.maintenance_until,''),(SELECT json_group_array(tag ORDER BY tag) FROM server_tag t WHERE t.server_id=s.id),(` + localInventoryRow + `)`
 const inventoryColumns = `SELECT ` + inventoryFields + ` FROM server s`
-const inventoryDetailColumns = `SELECT ` + inventoryFields + `, s.os_id,s.os_version,s.kernel,s.arch,s.created_at,s.updated_at FROM server s`
+const inventoryDetailColumns = `SELECT ` + inventoryFields + `, s.os_id,s.os_version,s.kernel,s.arch,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at FROM server s`
 const catalogWhere = ` WHERE (?1=0 OR s.group_id=?1) AND (?2='' OR s.country=?2)
  AND (?3='' OR EXISTS(SELECT 1 FROM server_tag t WHERE t.server_id=s.id AND t.tag=?3))
  AND (?4='' OR ` + inventoryStatus + `=?4) AND (?5='' OR instr(servox_fold(s.name),?5)>0 OR instr(servox_fold(s.host),?5)>0)`
@@ -75,7 +80,7 @@ func scanInventoryRow(row scanner, detail *InventoryDetail) (InventoryServer, er
 	var created, updated string
 	if detail != nil {
 		facts := &detail.RecordedFacts
-		fields = append(fields, &facts.OSID, &facts.OSVersion, &facts.Kernel, &facts.Arch, &created, &updated)
+		fields = append(fields, &facts.OSID, &facts.OSVersion, &facts.Kernel, &facts.Arch, &created, &updated, &detail.HostKey.Fingerprint, &detail.HostKey.KeyType, &detail.HostKey.PinnedAt)
 	}
 	e := row.Scan(fields...)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -95,7 +100,13 @@ func scanInventoryRow(row scanner, detail *InventoryDetail) (InventoryServer, er
 		}
 	}
 	if detail != nil && s.InventoryOnly {
-		detail.EndpointRevision = endpointRevision(s.ID, s.Name, s.Host, s.Port, created, updated)
+		detail.EndpointRevision = endpointRevision(s.ID, s.Name, s.Host, s.Port, created, updated, detail.HostKey)
+	}
+	if detail != nil && !s.InventoryOnly {
+		detail.HostKey = HostKeyPin{}
+	}
+	if detail != nil && s.InventoryOnly && !validPin(detail.HostKey) {
+		return InventoryServer{}, ErrInventoryConflict
 	}
 	s.Name = validate.SafeDisplay(s.Name)
 	s.Host = validate.SafeDisplay(s.Host)
@@ -120,6 +131,10 @@ func (t *AuthTx) InventoryDetail(id int64) (InventoryDetail, error) {
 		return InventoryDetail{}, e
 	}
 	v.InventoryServer = rec
+	v.JumpTopology, e = t.InventoryJumpTopology(id)
+	if e != nil {
+		return InventoryDetail{}, e
+	}
 	v.RecordedFacts.OSID = validate.RecordedFact("os_id", v.RecordedFacts.OSID)
 	v.RecordedFacts.OSVersion = validate.RecordedFact("os_version", v.RecordedFacts.OSVersion)
 	v.RecordedFacts.Kernel = validate.RecordedFact("kernel", v.RecordedFacts.Kernel)
@@ -133,17 +148,17 @@ func (t *AuthTx) InventoryHostKeyTarget(id int64) (HostKeyTarget, error) {
 	var v HostKeyTarget
 	var name, created, updated string
 	var local bool
-	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,("+localInventoryRow+") FROM server s WHERE s.id=?", id).Scan(&name, &v.Host, &v.Port, &created, &updated, &local)
+	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at,("+localInventoryRow+") FROM server s WHERE s.id=?", id).Scan(&name, &v.Host, &v.Port, &created, &updated, &v.Pin.Fingerprint, &v.Pin.KeyType, &v.Pin.PinnedAt, &local)
 	if errors.Is(e, sql.ErrNoRows) {
 		return HostKeyTarget{}, ErrInventoryNotFound
 	}
 	if e != nil {
 		return HostKeyTarget{}, e
 	}
-	if !local {
+	if !local || !validPin(v.Pin) {
 		return HostKeyTarget{}, ErrInventoryConflict
 	}
-	v.Revision = endpointRevision(id, name, v.Host, v.Port, created, updated)
+	v.Revision = endpointRevision(id, name, v.Host, v.Port, created, updated, v.Pin)
 	return v, nil
 }
 
@@ -180,14 +195,20 @@ func (t *AuthTx) editableInventory(id int64) (InventoryServer, error) {
 }
 func (t *AuthTx) SaveInventoryServer(id int64, in validate.ServerInput, group *int64, now time.Time) (InventoryServer, error) {
 	var zero InventoryServer
+	var old HostKeyTarget
 	if id != 0 {
-		if _, e := t.editableInventory(id); e != nil {
+		var e error
+		old, e = t.InventoryHostKeyTarget(id)
+		if e != nil {
 			return zero, e
 		}
 	}
 	m, c := validate.Server(in)
 	if c != "" {
 		return zero, &InventoryValidation{c}
+	}
+	if old.Pin.Fingerprint != "" && (m.Host != old.Host || m.Port != old.Port) {
+		return zero, ErrInventoryConflict
 	}
 	var taken bool
 	if e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server WHERE servox_fold(name)=? AND id<>?)", folded(m.Name), id).Scan(&taken); e != nil {
@@ -240,12 +261,22 @@ func (t *AuthTx) SetInventoryMaintenance(id int64, until string, now time.Time) 
 	return t.InventoryServer(id)
 }
 func (t *AuthTx) ForgetInventoryServer(id int64, confirmed string) error {
-	s, e := t.editableInventory(id)
+	s, e := t.InventoryServer(id)
 	if e != nil {
 		return e
 	}
 	if s.Name != confirmed {
 		return ErrInventoryConfirmation
+	}
+	inUse, e := t.HasJumpDependents(id)
+	if e != nil {
+		return e
+	}
+	if inUse {
+		return ErrInventoryJumpInUse
+	}
+	if !s.InventoryOnly {
+		return ErrInventoryConflict
 	}
 	var busy bool
 	if e = t.db.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM job_run WHERE server_id=?1 AND status IN ('queued','running','unknown'))

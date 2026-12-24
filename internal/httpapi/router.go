@@ -166,6 +166,9 @@ func middleware(o Options, next http.Handler) http.Handler {
 		rt, entity, known := matchRoute(r.URL.Path, r.Method)
 		auditOn := known && rt.op != "" && o.Auth != nil
 		if auditOn {
+			if rt.op == "servers.hostkey.accept" || rt.op == "servers.access.verify" {
+				entity = ""
+			}
 			r = r.WithContext(auth.AuditContext(r.Context(), rt.audit, entity, requestIP(r, o)))
 		}
 		fail := func(status int, code string) {

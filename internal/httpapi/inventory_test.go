@@ -136,7 +136,7 @@ func TestS4_1CatalogHTTPRolesAuditAndLiteralSearch(t *testing.T) {
 	for _, p := range []string{"servers/0", "servers/01", "servers/999"} {
 		call("GET", p, "", "owner", 404)
 	}
-	for _, x := range []struct{ m, path, body string }{{"PATCH", "servers/1", `{"password":"fixture-denied"}`}, {"PATCH", "servers/1", `{"jump_server_id":"2"}`}, {"PATCH", "servers/1", `{"name":null}`}, {"PATCH", "servers/1", `{"host":42}`}, {"PATCH", "servers/1", `{"port":"22"}`}, {"PATCH", "servers/1", `{"group_id":1}`}, {"PATCH", "servers/1", `{"group_id":"001"}`}, {"PATCH", "servers/1", `{"group_id":"999"}`}, {"PATCH", "servers/1", `{"tags":[null]}`}, {"PATCH", "servers/1", `{"tags":null}`}, {"PATCH", "servers/1", `{"tags":["bad."]}`}, {"PATCH", "servers/1", `{"country":"XX"}`}, {"PATCH", "servers/1", `{}`}, {"POST", "groups", `{"position":false}`}, {"GET", "servers?status=online", ""}, {"GET", "servers?page=0", ""}, {"GET", "servers?limit=201", ""}, {"GET", "servers?tag=BAD", ""}, {"GET", "servers?country=ZZ", ""}, {"GET", "servers?group_id=01", ""}, {"GET", "servers?q=a&q=b", ""}, {"GET", "servers?typo=x", ""}} {
+	for _, x := range []struct{ m, path, body string }{{"PATCH", "servers/1", `{"password":"fixture-denied"}`}, {"PATCH", "servers/1", `{"jump_server_id":"2"}`}, {"PATCH", "servers/1", `{"name":null}`}, {"PATCH", "servers/1", `{"host":42}`}, {"PATCH", "servers/1", `{"port":"22"}`}, {"PATCH", "servers/1", `{"group_id":1}`}, {"PATCH", "servers/1", `{"group_id":"001"}`}, {"PATCH", "servers/1", `{"group_id":"999"}`}, {"PATCH", "servers/1", `{"tags":[null]}`}, {"PATCH", "servers/1", `{"tags":null}`}, {"PATCH", "servers/1", `{"tags":["bad."]}`}, {"PATCH", "servers/1", `{"country":"XX"}`}, {"PATCH", "servers/1", `{}`}, {"POST", "groups", `{"position":false}`}, {"GET", "servers?status=invalid", ""}, {"GET", "servers?page=0", ""}, {"GET", "servers?limit=201", ""}, {"GET", "servers?tag=BAD", ""}, {"GET", "servers?country=ZZ", ""}, {"GET", "servers?group_id=01", ""}, {"GET", "servers?q=a&q=b", ""}, {"GET", "servers?typo=x", ""}} {
 		call(x.m, x.path, x.body, "owner", 400)
 	}
 	denied := call("DELETE", "servers/1", `{"mode":"forget","confirm_name":"Renamed"}`, "stale", 403)
@@ -145,7 +145,7 @@ func TestS4_1CatalogHTTPRolesAuditAndLiteralSearch(t *testing.T) {
 	}
 	call("DELETE", "servers/1", `{"mode":"cleanup","confirm_name":"Renamed"}`, "owner", 400)
 	call("DELETE", "servers/1", `{"mode":"forget"}`, "owner", 400)
-	for _, p := range []string{"servers/1/check", "servers/1/bootstrap", "servers/1/rotate-key", "servers/1/hostkey/accept"} {
+	for _, p := range []string{"servers/1/check", "servers/1/bootstrap", "servers/1/rotate-key"} {
 		call("POST", p, "{}", "owner", 404)
 	}
 	// The catalog now supports one explicitly requested, allowlisted host-key

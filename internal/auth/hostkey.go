@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"servox/internal/sshx"
 	"servox/internal/store"
 	"servox/internal/validate"
+	"strconv"
+	"time"
 )
 
 type hostKeyInspector interface {
@@ -20,29 +23,34 @@ type hostKeyInspector interface {
 func (s *Service) ConfigureHostKeys(targets []netip.AddrPort) {
 	s.hostKeys = sshx.NewInspector(targets)
 }
-func (s *Service) inspectionTarget(t *store.AuthTx, id int64, revision string, expected *netip.AddrPort) (netip.AddrPort, bool, error) {
+func (s *Service) inspectionTarget(t *store.AuthTx, id int64, revision string, expected *inspectionEndpoint) (inspectionEndpoint, bool, error) {
 	record, e := t.InventoryHostKeyTarget(id)
 	if e != nil {
-		return netip.AddrPort{}, errors.Is(e, store.ErrInventoryConflict), e
+		return inspectionEndpoint{}, errors.Is(e, store.ErrInventoryConflict), e
 	}
-	target, ok := validate.ExactHostKeyTarget(record.Host, record.Port)
+	address, ok := validate.ExactHostKeyTarget(record.Host, record.Port)
+	target := inspectionEndpoint{Address: address}
+	if !ok && validate.HostKeyDNSName(record.Host) {
+		target.Address, ok = s.hostNames.targets[net.JoinHostPort(record.Host, strconv.Itoa(record.Port))]
+		target.Name = record.Host
+	}
 	if record.Revision != revision || expected != nil && target != *expected {
-		return netip.AddrPort{}, true, deny(409, "conflict_state")
+		return inspectionEndpoint{}, true, deny(409, "conflict_state")
 	}
-	if !ok || !s.hostKeys.Allowed(target) {
-		return netip.AddrPort{}, true, deny(403, "outbound_denied")
+	if !ok || !s.hostKeys.Allowed(target.Address) {
+		return inspectionEndpoint{}, true, deny(403, "outbound_denied")
 	}
 	raw, e := t.Setting("ssh.deny_cidrs")
 	if e != nil {
-		return netip.AddrPort{}, true, e
+		return inspectionEndpoint{}, true, e
 	}
 	var denies []string
 	if json.Unmarshal([]byte(raw), &denies) != nil || denies == nil {
-		return netip.AddrPort{}, true, deny(403, "outbound_denied")
+		return inspectionEndpoint{}, true, deny(403, "outbound_denied")
 	}
 	list, ok := canonicalCIDRs(denies)
-	if !ok || len(list) > 0 && permittedIP(list, target.Addr().String()) {
-		return netip.AddrPort{}, true, deny(403, "outbound_denied")
+	if !ok || len(list) > 0 && permittedIP(list, target.Address.Addr().String()) {
+		return inspectionEndpoint{}, true, deny(403, "outbound_denied")
 	}
 	return target, true, nil
 }
@@ -59,7 +67,7 @@ func inspectionFailure(e error) error {
 
 // CheckHostKey records intent before the single connection, then rechecks
 // the account, policy and original card before releasing a public fingerprint.
-// No transaction spans network I/O. No proof becomes a trust decision.
+// No transaction spans network I/O. An observation never becomes a trust decision.
 func (s *Service) CheckHostKey(ctx context.Context, session string, input func() (Input, error)) (Result, error) {
 	const op = "servers.hostkey"
 	var out Result
@@ -68,7 +76,7 @@ func (s *Service) CheckHostKey(ctx context.Context, session string, input func()
 	}
 	in, inputErr := input()
 	var id int64
-	var target netip.AddrPort
+	var target inspectionEndpoint
 	var revision string
 	var known bool
 	e := s.authorized(ctx, session, op, func(t *store.AuthTx, a access) error {
@@ -101,7 +109,12 @@ func (s *Service) CheckHostKey(ctx context.Context, session string, input func()
 	if e != nil {
 		return out, e
 	}
-	proof, proofErr := s.hostKeys.Inspect(ctx, target)
+	ioCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if e = s.resolveForInspection(ioCtx, session, op, id, revision, target); e != nil {
+		return out, e
+	}
+	proof, proofErr := s.hostKeys.Inspect(ioCtx, target.Address)
 	e = s.authorized(ctx, session, op, func(t *store.AuthTx, _ access) error {
 		_, _, e := s.inspectionTarget(t, id, revision, &target)
 		if e != nil {
@@ -109,6 +122,15 @@ func (s *Service) CheckHostKey(ctx context.Context, session string, input func()
 		}
 		if proofErr != nil {
 			return inspectionFailure(proofErr)
+		}
+		mismatch, e := t.ObserveHostKey(id, revision, proof.Fingerprint, proof.KeyType)
+		if e != nil {
+			return e
+		}
+		if mismatch {
+			if e = s.event(t, withTarget(ctx, "server", id), "server.host_key_changed", "error", 409); e != nil {
+				return e
+			}
 		}
 		return s.event(t, withTarget(ctx, "server", id), "", "ok", 0)
 	})
