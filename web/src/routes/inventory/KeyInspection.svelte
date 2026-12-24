@@ -11,7 +11,7 @@
   import type { Me } from "../types";
   import type { Server } from "./model";
   import {
-    keyObservation,
+    keyObservations,
     endpointRevision,
     pinProposal,
     inspectionFault,
@@ -41,7 +41,8 @@
     staleReason: "keyStale" | "pinProofChanged";
   } = $props();
   let mode = $state<"idle" | "pending" | "step" | "observed" | "failed">("idle"),
-    observed = $state<Observation | null>(null),
+    observed = $state<Observation[] | null>(null),
+    selectedType = $state(""),
     message = $state<TextKey | null>(null),
     pinOpen = $state(false),
     pinBusy = $state(false),
@@ -52,17 +53,24 @@
     revision = 0,
     live = false;
   let shown = $derived(endpointRevision(item.endpoint_revision));
+  const choiceName = $props.id();
   let saved = $derived(item.host_key),
-    mismatch = $derived(
+    selected = $derived(
+      observed?.find((entry) => entry.key_type === selectedType),
+    ),
+    pinnedMatch = $derived(
       !!saved?.fingerprint &&
-        !!observed &&
-        (saved.fingerprint !== observed.fingerprint ||
-          saved.key_type !== observed.key_type),
+        !!observed?.some(
+          (entry) =>
+            entry.fingerprint === saved?.fingerprint &&
+            entry.key_type === saved?.key_type,
+        ),
     ),
+    mismatch = $derived(!!saved?.fingerprint && !!observed && !pinnedMatch),
     canPin = $derived(
-      !!observed && !!pinProposal(shown, saved, observed, observed.fingerprint),
+      !!selected && !!pinProposal(shown, saved, selected, selected.fingerprint),
     ),
-    pendingPin = $derived(pinProposal(shown, saved, observed, typed)),
+    pendingPin = $derived(pinProposal(shown, saved, selected, typed)),
     pinLabel: TextKey = $derived(saved?.fingerprint ? "pinReplace" : "pinAccept");
   let eligible = $derived(
     item.inventory_only === true &&
@@ -75,6 +83,7 @@
     active?.abort();
     active = undefined;
     observed = null;
+    selectedType = "";
     pinOpen = false;
     pinBusy = false;
     typed = "";
@@ -105,6 +114,8 @@
     mode = "step";
     message = null;
     observed = null;
+    selectedType = "";
+    typed = "";
     await tick();
     if (live) guide?.focus();
   }
@@ -120,6 +131,7 @@
     } catch (e) {
       if (live && at === revision) {
         observed = null;
+        selectedType = "";
         message = inspectionFault(e);
       }
     }
@@ -129,6 +141,8 @@
       return;
     // A selected tab, a completed step-up and a retryable failure never issue a request.
     observed = null;
+    selectedType = "";
+    typed = "";
     message = null;
     if (!(Date.parse(fresh) > Date.now())) {
       await requireStep();
@@ -154,7 +168,7 @@
         shown !== sentRevision
       )
         return;
-      const value = keyObservation(response);
+      const value = keyObservations(response);
       if (!value) throw Error();
       observed = value;
       mode = "observed";
@@ -168,6 +182,7 @@
       )
         return;
       observed = null;
+      selectedType = "";
       const key = inspectionFault(e);
       if (key === "keyStale" || key === "pinProofChanged") {
         discard();
@@ -183,6 +198,20 @@
     } finally {
       if (at === revision) active = undefined;
     }
+  }
+  function choose(keyType: string) {
+    if (
+      !live ||
+      !eligible ||
+      !saved ||
+      pinBusy ||
+      pinOpen ||
+      mode !== "observed" ||
+      !observed?.some((entry) => entry.key_type === keyType)
+    )
+      return;
+    selectedType = keyType;
+    typed = "";
   }
   function openPin() {
     if (!live || !eligible || !canPin || pinBusy) return;
@@ -267,11 +296,22 @@
 {#if mode==='pending'}<p role="status">{tr('keyBusy')}</p>
 {:else if mode==='step'}<p class="catalog-source-note" tabindex="-1" bind:this={guide}>{tr(me.user.auth_source==='oidc'?'keyStepOidc':'keyStep')}</p>{#if message}<p role="alert">{tr(message)}</p>{/if}<ConfirmStep {me} boundedErrors onconfirmed={confirmed}/>
 {:else if mode==='failed'&&message}<p role="alert">{tr(message)}</p>
-{:else if mode==='observed'&&observed}<div class="catalog-observation">{#if mismatch}<p role="alert">{tr('pinMismatch')}</p>{:else}<p role="status">{tr(saved?.fingerprint?'pinMatch':'keySuccess')}</p>{/if}<dl class="identity-facts"><div><dt>{tr('keyType')}</dt><dd><code>{observed.key_type}</code></dd></div><div><dt>{tr('keyFingerprint')}</dt><dd><code>{observed.fingerprint}</code></dd></div></dl><p>{tr('keyTrust')}</p>
-{#if canPin&&saved}<button type="button" class="secondary" onclick={openPin}>{tr(pinLabel)}</button>
+{:else if mode==='observed'&&observed}<div class="catalog-observation">
+{#if mismatch}<p role="alert">{tr(observed.length===1?'pinMismatch':'pinMismatchList')}</p>
+{:else if pinnedMatch}<p role="status">{tr(observed.length===1?'pinMatch':'pinMatchList')}</p>
+{:else if !saved}<p role="status">{tr('keyObservedUnknown')}</p>
+{:else}<p role="status">{tr(observed.length===1?'keySuccess':'keySuccessList',{count:observed.length})}</p>{/if}
+<p>{tr('keyChoiceHint')}</p>
+<fieldset class="catalog-key-options" disabled={!saved||pinBusy||pinOpen}><legend>{tr('keyChoose')}</legend>
+{#each observed as entry,index (entry.key_type)}
+<label class="catalog-key-choice"><input type="radio" name={choiceName} value={entry.key_type} checked={selectedType===entry.key_type} onchange={()=>choose(entry.key_type)}/>
+<span class="catalog-key-text"><code>{entry.key_type}</code><code>{entry.fingerprint}</code><span class="catalog-key-notes">{#if index===0}<span>{tr('keyPreferred')}</span>{/if}{#if saved?.fingerprint===entry.fingerprint&&saved?.key_type===entry.key_type}<span>{tr('keySavedChoice')}</span>{/if}</span></span></label>
+{/each}</fieldset>
+<p>{tr('keyTrust')}</p>{#if selected&&saved?.fingerprint===selected.fingerprint&&saved?.key_type===selected.key_type}<p>{tr('keyAlreadyPinned')}</p>{/if}
+{#if canPin&&saved&&selected}<button type="button" class="secondary" onclick={openPin}>{tr(pinLabel)}</button>
 <Modal open={pinOpen} title={tr(pinLabel)} busy={pinBusy} closeLabel={tr('cancel')} onclose={closePin}>{#if pinOpen}
 <p>{tr('pinIndependent')}</p><p>{tr('pinChangeHint')}</p>
-<dl class="identity-facts"><div><dt>{tr('pinPrevious')}</dt><dd>{#if saved.fingerprint}<code>{saved.fingerprint}</code><br/><code>{saved.key_type}</code>{:else}{tr('pinNone')}{/if}</dd></div><div><dt>{tr('pinProposed')}</dt><dd><code>{observed.fingerprint}</code><br/><code>{observed.key_type}</code></dd></div></dl>
+<dl class="identity-facts"><div><dt>{tr('pinPrevious')}</dt><dd>{#if saved.fingerprint}<code>{saved.fingerprint}</code><br/><code>{saved.key_type}</code>{:else}{tr('pinNone')}{/if}</dd></div><div><dt>{tr('pinProposed')}</dt><dd><code>{selected.fingerprint}</code><br/><code>{selected.key_type}</code></dd></div></dl>
 <FormField label={tr('pinExpected')}>{#snippet children(id,hint,bad)}<Input {id} value={typed} onchange={x=>typed=x} disabled={pinBusy} invalid={bad} describedBy={hint} maxlength={128} autocomplete="off"/>{/snippet}</FormField>
 <button type="button" disabled={!pendingPin||pinBusy} aria-busy={pinBusy} onclick={()=>void acceptPin()}>{tr('pinConfirm')}</button>
 {/if}</Modal>{/if}</div>

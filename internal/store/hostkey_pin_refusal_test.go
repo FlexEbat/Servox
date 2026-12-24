@@ -41,13 +41,15 @@ func TestHostKeyOperationsRejectMissingAndStaleCards(t *testing.T) {
 			return tx.AcceptHostKeyPin(999, card.EndpointRevision, HostKeyPin{}, pin, now)
 		}, ErrInventoryNotFound},
 		{"flag missing", func(tx *AuthTx) error {
-			return tx.FlagHostKeyMismatch(999, card.EndpointRevision)
+			_, e := tx.FlagHostKeyMismatch(999, card.EndpointRevision)
+			return e
 		}, ErrInventoryNotFound},
 		{"DNS missing", func(tx *AuthTx) error {
 			return tx.RecordDNSOffline(999, card.EndpointRevision)
 		}, ErrInventoryNotFound},
 		{"flag unpinned", func(tx *AuthTx) error {
-			return tx.FlagHostKeyMismatch(card.ID, card.EndpointRevision)
+			_, e := tx.FlagHostKeyMismatch(card.ID, card.EndpointRevision)
+			return e
 		}, ErrInventoryConflict},
 		{"DNS stale", func(tx *AuthTx) error {
 			return tx.RecordDNSOffline(card.ID, strings.Repeat("0", 64))

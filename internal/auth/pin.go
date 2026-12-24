@@ -5,7 +5,6 @@ import (
 	"servox/internal/sshx"
 	"servox/internal/store"
 	"servox/internal/validate"
-	"time"
 )
 
 type pinSelection struct {
@@ -112,32 +111,33 @@ func (s *Service) AcceptHostKey(ctx context.Context, session string, input func(
 	if e != nil {
 		return out, e
 	}
-	ioCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if e = s.resolveForInspection(ioCtx, session, op, q.id, q.revision, target); e != nil {
+	proofs, e := s.inspectProofs(ctx, session, op, q.id, q.revision, target, q.next.KeyType)
+	if e != nil {
 		return out, e
 	}
-	proof, proofErr := s.hostKeys.Inspect(ioCtx, target.Address)
+	proof := proofs[0]
 	var rejection error
 	e = s.authorized(ctx, session, op, func(t *store.AuthTx, a access) error {
 		if _, _, e := s.pinTarget(t, q, &target); e != nil {
 			return e
 		}
-		if proofErr != nil {
-			return inspectionFailure(proofErr)
-		}
 		if proof != q.next {
-			mismatch, e := t.ObserveHostKey(q.id, q.revision, proof.Fingerprint, proof.KeyType)
-			if e != nil {
-				return e
-			}
-			if mismatch {
-				if e = s.event(t, withTarget(ctx, "server", q.id), "server.host_key_changed", "error", 409); e != nil {
+			// A refused replacement of another type does not establish that
+			// the current pin is absent. Only a signed observation of the
+			// pinned type itself can establish that narrower mismatch.
+			if q.old.KeyType == proof.KeyType {
+				changed, e := t.ObserveHostKey(q.id, q.revision, proof.Fingerprint, proof.KeyType)
+				if e != nil {
 					return e
+				}
+				if changed {
+					if e = s.event(t, withTarget(ctx, "server", q.id), "server.host_key_changed", "error", 409); e != nil {
+						return e
+					}
 				}
 			}
 			rejection = deny(409, "host_key_mismatch")
-			return nil
+			return s.event(t, withTarget(ctx, "server", q.id), "", "error", 409)
 		}
 		if e := t.AcceptHostKeyPin(q.id, q.revision, store.HostKeyPin{Fingerprint: q.old.Fingerprint, KeyType: q.old.KeyType}, store.HostKeyPin{Fingerprint: q.next.Fingerprint, KeyType: q.next.KeyType}, a.now); e != nil {
 			return e
@@ -148,6 +148,7 @@ func (s *Service) AcceptHostKey(ctx context.Context, session string, input func(
 		return out, e
 	}
 	if rejection != nil {
+		markTerminalAuditCommitted(ctx)
 		return out, rejection
 	}
 	out.Data = pinResult{Old: q.old, New: q.next}

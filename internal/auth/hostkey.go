@@ -15,7 +15,7 @@ import (
 
 type hostKeyInspector interface {
 	Allowed(netip.AddrPort) bool
-	Inspect(context.Context, netip.AddrPort) (sshx.HostKey, error)
+	InspectKeys(context.Context, netip.AddrPort, string, func(context.Context) error) ([]sshx.HostKey, error)
 }
 
 // ConfigureHostKeys is called only during construction, before requests start.
@@ -65,7 +65,48 @@ func inspectionFailure(e error) error {
 	}
 }
 
-// CheckHostKey records intent before the single connection, then rechecks
+type hostKeyList struct {
+	sshx.HostKey
+	Keys []sshx.HostKey `json:"keys"`
+}
+
+// inspectProofs shares one deadline and one DNS lease across the exact
+// endpoint's probes. Keep authorization/SQLite errors distinct from fixed
+// transport failures, and never return a partial observation.
+func (s *Service) inspectProofs(ctx context.Context, session, op string, id int64, revision string, target inspectionEndpoint, kind string) ([]sshx.HostKey, error) {
+	ioCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	release, e := s.inspectionNameLease(target)
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	var preflight error
+	proofs, e := s.hostKeys.InspectKeys(ioCtx, target.Address, kind, func(c context.Context) error {
+		preflight = s.checkInspectionEndpoint(c, session, op, id, revision, target)
+		return preflight
+	})
+	if preflight != nil {
+		return nil, preflight
+	}
+	if kind != "" && errors.Is(e, sshx.ErrHostKeyAbsent) {
+		// Do not release even a fixed selected-type absence result after
+		// authorization or the selected committed card has changed.
+		if e := s.authorized(ctx, session, op, func(t *store.AuthTx, _ access) error {
+			_, _, e := s.inspectionTarget(t, id, revision, &target)
+			return e
+		}); e != nil {
+			return nil, e
+		}
+		return nil, deny(409, "host_key_mismatch")
+	}
+	if e != nil || ioCtx.Err() != nil || len(proofs) == 0 || kind != "" && (len(proofs) != 1 || proofs[0].KeyType != kind) {
+		return nil, inspectionFailure(e)
+	}
+	return proofs, nil
+}
+
+// CheckHostKey records intent before the bounded public proof list, then rechecks
 // the account, policy and original card before releasing a public fingerprint.
 // No transaction spans network I/O. An observation never becomes a trust decision.
 func (s *Service) CheckHostKey(ctx context.Context, session string, input func() (Input, error)) (Result, error) {
@@ -109,21 +150,20 @@ func (s *Service) CheckHostKey(ctx context.Context, session string, input func()
 	if e != nil {
 		return out, e
 	}
-	ioCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if e = s.resolveForInspection(ioCtx, session, op, id, revision, target); e != nil {
+	proofs, e := s.inspectProofs(ctx, session, op, id, revision, target, "")
+	if e != nil {
 		return out, e
 	}
-	proof, proofErr := s.hostKeys.Inspect(ioCtx, target.Address)
 	e = s.authorized(ctx, session, op, func(t *store.AuthTx, _ access) error {
 		_, _, e := s.inspectionTarget(t, id, revision, &target)
 		if e != nil {
 			return e
 		}
-		if proofErr != nil {
-			return inspectionFailure(proofErr)
+		pins := make([]store.HostKeyPin, 0, len(proofs))
+		for _, proof := range proofs {
+			pins = append(pins, store.HostKeyPin{Fingerprint: proof.Fingerprint, KeyType: proof.KeyType})
 		}
-		mismatch, e := t.ObserveHostKey(id, revision, proof.Fingerprint, proof.KeyType)
+		mismatch, e := t.ObserveHostKeys(id, revision, pins)
 		if e != nil {
 			return e
 		}
@@ -137,6 +177,6 @@ func (s *Service) CheckHostKey(ctx context.Context, session string, input func()
 	if e != nil {
 		return out, e
 	}
-	out.Data = proof
+	out.Data = hostKeyList{HostKey: proofs[0], Keys: proofs}
 	return out, nil
 }

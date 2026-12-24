@@ -103,13 +103,14 @@ export function recordedInstant(v: unknown): string {
     ? v
     : "";
 }
-const types = new Set([
+const typeOrder = [
   "ssh-ed25519",
   "ecdsa-sha2-nistp256",
   "ecdsa-sha2-nistp384",
   "ecdsa-sha2-nistp521",
   "ssh-rsa",
-]);
+];
+const types = new Set(typeOrder);
 export type Observation = { key_type: string; fingerprint: string };
 export function keyObservation(input: unknown): Observation | null {
   const s = object(input),
@@ -122,6 +123,34 @@ export function keyObservation(input: unknown): Observation | null {
   )
     return null;
   return { key_type, fingerprint };
+}
+// Do not accept a legacy preferred-only response or show a partially valid list.
+export function keyObservations(input: unknown): Observation[] | null {
+  const preferred = keyObservation(input),
+    raw = object(input).keys;
+  if (
+    !preferred ||
+    !Array.isArray(raw) ||
+    raw.length < 1 ||
+    raw.length > typeOrder.length
+  )
+    return null;
+  const keys: Observation[] = [];
+  let previous = -1;
+  for (const entry of raw) {
+    const value = keyObservation(entry);
+    if (!value) return null;
+    const order = typeOrder.indexOf(value.key_type);
+    if (order <= previous) return null;
+    previous = order;
+    keys.push(value);
+  }
+  if (
+    keys[0].key_type !== preferred.key_type ||
+    keys[0].fingerprint !== preferred.fingerprint
+  )
+    return null;
+  return keys;
 }
 export type StoredHostKey = Observation & { pinned_at: string };
 export function storedHostKey(input: unknown): StoredHostKey | undefined {

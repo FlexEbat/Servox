@@ -145,14 +145,17 @@ func (s *Service) VerifyServerAccess(ctx context.Context, session string, input 
 		}
 		switch {
 		case errors.Is(proofErr, sshx.ErrPinnedKeyMismatch):
-			if e := t.FlagHostKeyMismatch(id, revision); e != nil {
+			changed, e := t.FlagHostKeyMismatch(id, revision)
+			if e != nil {
 				return e
 			}
-			if e := s.event(t, withTarget(ctx, "server", id), "server.host_key_changed", "error", 409); e != nil {
-				return e
+			if changed {
+				if e := s.event(t, withTarget(ctx, "server", id), "server.host_key_changed", "error", 409); e != nil {
+					return e
+				}
 			}
 			rejected = deny(409, "host_key_mismatch")
-			return nil
+			return s.event(t, withTarget(ctx, "server", id), "", "error", 409)
 		case errors.Is(proofErr, sshx.ErrAccessCredential):
 			return validation("credential_invalid", "")
 		case errors.Is(proofErr, sshx.ErrAccessLimited):
@@ -171,6 +174,7 @@ func (s *Service) VerifyServerAccess(ctx context.Context, session string, input 
 		return out, e
 	}
 	if rejected != nil {
+		markTerminalAuditCommitted(ctx)
 		return out, rejected
 	}
 	out.Data = map[string]bool{"verified": true}

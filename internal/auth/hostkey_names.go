@@ -31,22 +31,46 @@ func (s *Service) ConfigureHostKeyNames(names map[string]netip.AddrPort) {
 	s.hostNames.resolver = net.DefaultResolver
 }
 
-func (s *Service) resolveForInspection(ctx context.Context, session, op string, id int64, revision string, target inspectionEndpoint) error {
+// A name lease accounts for one explicit operation, not each of its bounded
+// probes. Hold it until the last probe ends; never reset cooldown between probes.
+func (s *Service) inspectionNameLease(target inspectionEndpoint) (func(), error) {
 	if target.Name == "" {
-		return nil
+		return func() {}, nil
 	}
 	p := &s.hostNames
 	if p.resolver == nil {
-		return deny(403, "outbound_denied")
+		return nil, deny(403, "outbound_denied")
 	}
 	if !p.mu.TryLock() {
-		return &Fault{Status: 429, Code: "rate_limited", RetryAfter: 10}
+		return nil, &Fault{Status: 429, Code: "rate_limited", RetryAfter: 10}
 	}
-	defer p.mu.Unlock()
 	if time.Now().Before(p.next) {
-		return &Fault{Status: 429, Code: "rate_limited", RetryAfter: 10}
+		p.mu.Unlock()
+		return nil, &Fault{Status: 429, Code: "rate_limited", RetryAfter: 10}
 	}
-	defer func() { p.next = time.Now().Add(10 * time.Second) }()
+	return func() { p.next = time.Now().Add(10 * time.Second); p.mu.Unlock() }, nil
+}
+
+func (s *Service) resolveForInspection(ctx context.Context, session, op string, id int64, revision string, target inspectionEndpoint) error {
+	release, e := s.inspectionNameLease(target)
+	if e != nil {
+		return e
+	}
+	defer release()
+	return s.checkInspectionEndpoint(ctx, session, op, id, revision, target)
+}
+
+// Reauthorize the exact committed target before any resolver call, and after
+// resolution before the numeric dial. Each list probe uses this same check.
+func (s *Service) checkInspectionEndpoint(ctx context.Context, session, op string, id int64, revision string, target inspectionEndpoint) error {
+	e := s.authorized(ctx, session, op, func(t *store.AuthTx, _ access) error {
+		_, _, e := s.inspectionTarget(t, id, revision, &target)
+		return e
+	})
+	if e != nil || target.Name == "" {
+		return e
+	}
+	p := &s.hostNames
 	lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
 	addresses, e := p.resolver.LookupNetIP(lookup, "ip", target.Name+".")
 	onTime := lookup.Err() == nil

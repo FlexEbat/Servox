@@ -18,6 +18,7 @@ var (
 	ErrHostKeyDenied   = errors.New("host key inspection denied")
 	ErrHostKeyBusy     = errors.New("host key inspection busy")
 	ErrHostKeyCheck    = errors.New("host key inspection failed")
+	ErrHostKeyAbsent   = errors.New("selected host key type not offered")
 	errCapturedHostKey = errors.New("end handshake before authentication")
 )
 
@@ -46,24 +47,53 @@ func (i *Inspector) Allowed(target netip.AddrPort) bool {
 	_, ok := validate.ExactHostKeyTarget(target.Addr().String(), int(target.Port()))
 	return ok && i != nil && i.targets[target]
 }
-func (i *Inspector) Inspect(ctx context.Context, target netip.AddrPort) (HostKey, error) {
-	if !i.Allowed(target) {
-		return HostKey{}, ErrHostKeyDenied
+
+// InspectKeys makes one explicitly selected proof operation under the same
+// single-flight and cooldown as access verification. An empty key type requests
+// the complete supported list; otherwise exactly that key type is proved.
+// before is the caller's authorization and resolution check for each dial.
+func (i *Inspector) InspectKeys(ctx context.Context, target netip.AddrPort, keyType string, before func(context.Context) error) ([]HostKey, error) {
+	if !i.Allowed(target) || before == nil || keyType != "" && !validate.HostKeyType(keyType) {
+		return nil, ErrHostKeyDenied
 	}
 	if !i.mu.TryLock() {
-		return HostKey{}, ErrHostKeyBusy
+		return nil, ErrHostKeyBusy
 	}
 	defer i.mu.Unlock()
-	now := time.Now()
-	if now.Before(i.next) {
-		return HostKey{}, ErrHostKeyBusy
+	if time.Now().Before(i.next) {
+		return nil, ErrHostKeyBusy
 	}
 	defer func() { i.next = time.Now().Add(10 * time.Second) }()
-	return inspectHostKey(ctx, target)
-}
-func inspectHostKey(ctx context.Context, target netip.AddrPort) (HostKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	types := []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSA}
+	if keyType != "" {
+		types = []string{keyType}
+	}
+	var keys []HostKey
+	for _, kind := range types {
+		if ctx.Err() != nil {
+			return nil, ErrHostKeyCheck
+		}
+		if e := before(ctx); e != nil {
+			return nil, e
+		}
+		key, e := inspectHostKey(ctx, target, kind)
+		if errors.Is(e, ErrHostKeyAbsent) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil, ErrHostKeyAbsent
+	}
+	return keys, nil
+}
+
+func inspectHostKey(ctx context.Context, target netip.AddrPort, kind string) (HostKey, error) {
 	raw, e := (&net.Dialer{}).DialContext(ctx, "tcp", target.String())
 	if e != nil {
 		return HostKey{}, ErrHostKeyCheck
@@ -72,18 +102,31 @@ func inspectHostKey(ctx context.Context, target netip.AddrPort) (HostKey, error)
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
 	var result HostKey
+	algorithms := []string{kind}
+	if kind == ssh.KeyAlgoRSA {
+		algorithms = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+	}
 	// The SSH implementation verifies the key-exchange signature before invoking
 	// this callback. Returning the sentinel ends the transport BEFORE user auth.
 	// Never return nil, set authentication methods, or open a channel.
 	_, _, _, e = ssh.NewClientConn(raw, target.String(), &ssh.ClientConfig{
 		User:              "servox-hostkey-check",
-		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256},
+		HostKeyAlgorithms: algorithms,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			result = HostKey{Fingerprint: ssh.FingerprintSHA256(key), KeyType: key.Type()}
 			return errCapturedHostKey
 		},
 	})
-	if !errors.Is(e, errCapturedHostKey) || ctx.Err() != nil {
+	if ctx.Err() != nil {
+		return HostKey{}, ErrHostKeyCheck
+	}
+	// Classify only the library's typed negotiation category, never its raw
+	// peer-controlled algorithm lists or error text. Other errors abort the list.
+	var negotiation *ssh.AlgorithmNegotiationError
+	if errors.As(e, &negotiation) && negotiation.What == "host key" {
+		return HostKey{}, ErrHostKeyAbsent
+	}
+	if !errors.Is(e, errCapturedHostKey) || result.KeyType != kind {
 		return HostKey{}, ErrHostKeyCheck
 	}
 	return result, nil
