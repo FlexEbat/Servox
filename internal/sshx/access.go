@@ -198,6 +198,13 @@ func boundedSigner(raw, pass []byte) (ssh.Signer, error) {
 	if e != nil || !validate.HostKeyType(key.PublicKey().Type()) {
 		return nil, ErrAccessCredential
 	}
+	return strictAccessSigner(key)
+}
+
+// Apply RSA signature policy separately from parsing the wire representation.
+// Both the parsed signer and any future signer implementation must fail closed
+// unless they expose the supported SHA-2 algorithms.
+func strictAccessSigner(key ssh.Signer) (ssh.Signer, error) {
 	if k, ok := key.PublicKey().(ssh.CryptoPublicKey); ok {
 		if r, ok := k.CryptoPublicKey().(*rsa.PublicKey); ok {
 			if r.N.BitLen() < 2048 || r.N.BitLen() > 4096 {

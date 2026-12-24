@@ -207,3 +207,11 @@ func TestVerifiedAccessPartialReadScrub(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedAccessNilBodyRefused(t *testing.T) {
+	r := httptest.NewRequest("POST", "https://panel.invalid/api/v1/servers/1/verify-access", nil)
+	r.Body = nil
+	if _, e := readAccessInput(r, route{}, "1"); e == nil || auth.MapError(e).Status != 400 {
+		t.Fatal("missing body accepted")
+	}
+}

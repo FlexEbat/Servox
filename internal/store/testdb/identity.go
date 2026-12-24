@@ -18,6 +18,7 @@ var refusal = map[string]string{
 	"issue-session":       "CREATE TRIGGER refusal BEFORE INSERT ON session BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"save-provider":       "CREATE TRIGGER refusal BEFORE INSERT ON setting WHEN NEW.key='oidc' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"touch-session":       "CREATE TRIGGER refusal BEFORE UPDATE OF last_seen_at ON session BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
+	"server-state-write":  "CREATE TRIGGER refusal BEFORE UPDATE OF status ON server BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"read-hostkey-denies": "DROP TABLE setting",
 	"elevate-session":     "CREATE TRIGGER refusal BEFORE UPDATE OF step_up_until ON session BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"purge-pre":           "CREATE TRIGGER refusal BEFORE DELETE ON meta WHEN OLD.key GLOB 'pre:*' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
