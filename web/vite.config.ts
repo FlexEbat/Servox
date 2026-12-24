@@ -77,7 +77,7 @@ export default defineConfig(({ mode }) => ({
     include: ["src/**/*.test.ts"],
     coverage: {
       provider: "v8",
-      all: true,
+      // Vitest includes unloaded sources matched by this explicit inventory.
       include: ["src/**/*.ts"],
       // Component harnesses exercise the built UI in Playwright, not production JS.
       exclude: ["**/*.test.ts", "**/__test__/**"],
