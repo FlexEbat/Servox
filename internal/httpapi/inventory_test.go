@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +27,13 @@ type catalogFixture struct {
 	logs *bytes.Buffer
 }
 
-func catalogHTTP(t *testing.T) catalogFixture {
+func catalogHTTP(t *testing.T, targets ...netip.AddrPort) catalogFixture {
 	t.Helper()
 	db := testutil.Storage(t)
 	key := secrets.New(make([]byte, 32))
 	t.Cleanup(key.Wipe)
 	svc := auth.New(db, key)
+	svc.ConfigureHostKeys(targets)
 	now := time.Now()
 	logs := new(bytes.Buffer)
 	e := db.AuthTransaction(t.Context(), func(tx *store.AuthTx) error {

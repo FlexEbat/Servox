@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"servox/internal/validate"
 	"strconv"
 	"strings"
 )
@@ -18,6 +19,7 @@ type Config struct {
 	DataDir, Listen, BaseURL, TLSCert, TLSKey              string
 	BehindProxy, AllowInsecureHTTP                         bool
 	TrustedProxies                                         []netip.Prefix
+	HostKeyTargets                                         []netip.AddrPort
 	MaxBodyBytes                                           int64
 	JobsMaxParallel                                        int
 	LogLevel                                               slog.Level
@@ -94,6 +96,23 @@ func Load(get func(string) string) (Config, error) {
 	}
 	if strings.ContainsAny(c.ServiceUser, "/\\:\x00\r\n\t ") || strings.HasPrefix(c.ServiceUser, "-") {
 		return fail("SERVOX_SERVICE_USER", "invalid account name")
+	}
+	if v := get("SERVOX_HOSTKEY_TARGETS"); v != "" {
+		entries := strings.Split(v, ",")
+		if len(entries) > 16 {
+			return fail("SERVOX_HOSTKEY_TARGETS", "at most 16 exact private or loopback IP endpoints")
+		}
+		seen := map[netip.AddrPort]bool{}
+		for _, raw := range entries {
+			entry := strings.TrimSpace(raw)
+			ap, e := netip.ParseAddrPort(entry)
+			valid, ok := validate.ExactHostKeyTarget(ap.Addr().String(), int(ap.Port()))
+			if e != nil || !ok || valid.String() != entry || seen[valid] {
+				return fail("SERVOX_HOSTKEY_TARGETS", "expected unique canonical private or loopback IP:port")
+			}
+			seen[valid] = true
+			c.HostKeyTargets = append(c.HostKeyTargets, valid)
+		}
 	}
 	if v := get("SERVOX_TRUSTED_PROXIES"); v != "" {
 		for _, s := range strings.Split(v, ",") {

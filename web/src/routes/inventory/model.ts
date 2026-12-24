@@ -1,3 +1,4 @@
+import type { RecordedFacts } from "./detail-data";
 import { APIError } from "../../lib/api";
 import { ru, type TextKey } from "../../i18n/ru";
 import { tr } from "../identity/model";
@@ -21,6 +22,7 @@ export interface Server extends CardValues {
   status: "unknown" | "offline";
   maintenance_until: string | null;
   inventory_only: boolean;
+  recorded_facts?: RecordedFacts;
 }
 export interface Draft {
   name: string;

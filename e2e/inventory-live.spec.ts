@@ -115,6 +115,7 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     const local = new Date(until.getTime() - until.getTimezoneOffset() * 60000)
       .toISOString()
       .slice(0, 16);
+    await page.getByRole("tab", { name: "Обслуживание" }).click();
     await page.getByLabel("Обслуживание до", { exact: true }).fill(local);
     const changed = page.waitForResponse(
       (r) =>
@@ -132,6 +133,46 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
         await post("auth/step-up", { password, code: recovery_codes[0] })
       ).status(),
     ).toBe(200);
+    // A real panel with the default-empty inspection allowlist must not probe
+    // this DNS card even after a fresh administrator step-up.
+    await page.reload();
+    let inspections = 0;
+    page.on("request", (request) => {
+      if (
+        request.url() === api + "servers/hostkey-scan" &&
+        request.method() === "POST"
+      )
+        inspections++;
+    });
+    await page.getByRole("tab", { name: "Записанные сведения" }).click();
+    const recorded = await browser.get(api + "servers/" + id);
+    expect(recorded.status()).toBe(200);
+    expect((await recorded.json()).recorded_facts).toEqual({
+      os_id: "",
+      os_version: "",
+      kernel: "",
+      arch: "",
+    });
+    await page.getByRole("tab", { name: "Ключ узла" }).click();
+    const inspect = page.getByRole("button", { name: "Запросить отпечаток" });
+    await expect(inspect).toBeVisible();
+    expect(inspections).toBe(0);
+    const inspection = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/hostkey-scan" &&
+        r.request().method() === "POST",
+    );
+    await inspect.click();
+    const refused = await inspection;
+    expect(refused.status()).toBe(403);
+    expect(refused.request().postDataJSON()).toEqual({ server_id: id });
+    expect((await refused.json()).error.code).toBe("outbound_denied");
+    await expect(page.getByRole("alert")).toContainText(
+      "Политика панели не разрешает соединение с сохранённым адресом этой карточки.",
+    );
+    expect(inspections).toBe(1);
+    const untouched = await browser.get(api + "servers/" + id);
+    expect((await untouched.json()).status).toBe("unknown");
     expect(
       (
         await browser.delete(api + "servers/" + id, {

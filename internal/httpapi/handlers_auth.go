@@ -281,6 +281,8 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 			} else {
 				result, e = s.Bearer(ctx, strings.TrimPrefix(h[0], "Bearer "), client.IP, rt.op, input)
 			}
+		} else if rt.op == "servers.hostkey" {
+			result, e = s.CheckHostKey(ctx, readCookie(r, "servox_session", secure), input)
 		} else if rt.op == "settings.oidc.test" {
 			result, e = s.TestOIDC(ctx, readCookie(r, "servox_session", secure), input)
 		} else {

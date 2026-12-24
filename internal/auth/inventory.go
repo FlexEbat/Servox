@@ -16,7 +16,7 @@ func InventoryRole(op string) store.Role {
 		return store.RoleViewer
 	case "servers.maintenance":
 		return store.RoleOperator
-	case "groups.create", "groups.patch", "groups.delete", "servers.create", "servers.patch", "servers.forget":
+	case "groups.create", "groups.patch", "groups.delete", "servers.create", "servers.patch", "servers.forget", "servers.hostkey":
 		return store.RoleAdmin
 	default:
 		return ""
@@ -72,7 +72,7 @@ func inventory(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 		out.Data = map[string]any{"items": items, "total": n}
 		return out, e
 	case "servers.get":
-		rec, e := t.InventoryServer(id)
+		rec, e := t.InventoryDetail(id)
 		out.Data = rec
 		return out, e
 	case "servers.create", "servers.patch":

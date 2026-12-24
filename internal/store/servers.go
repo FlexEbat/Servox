@@ -57,16 +57,25 @@ const protectedInventoryGroup = `SELECT EXISTS(SELECT 1 FROM server s WHERE s.gr
 
 // The catalog reports recorded offline state only; it has no network activity.
 const inventoryStatus = `CASE s.status WHEN 'offline' THEN 'offline' ELSE 'unknown' END`
-const inventoryColumns = `SELECT s.id,s.name,s.host,s.port,s.group_id,s.country,s.description,` + inventoryStatus + `,
- NULLIF(s.maintenance_until,''),(SELECT json_group_array(tag ORDER BY tag) FROM server_tag t WHERE t.server_id=s.id),(` + localInventoryRow + `) FROM server s`
+const inventoryFields = `s.id,s.name,s.host,s.port,s.group_id,s.country,s.description,` + inventoryStatus + `,
+ NULLIF(s.maintenance_until,''),(SELECT json_group_array(tag ORDER BY tag) FROM server_tag t WHERE t.server_id=s.id),(` + localInventoryRow + `)`
+const inventoryColumns = `SELECT ` + inventoryFields + ` FROM server s`
+const inventoryDetailColumns = `SELECT ` + inventoryFields + `, s.os_id,s.os_version,s.kernel,s.arch FROM server s`
 const catalogWhere = ` WHERE (?1=0 OR s.group_id=?1) AND (?2='' OR s.country=?2)
  AND (?3='' OR EXISTS(SELECT 1 FROM server_tag t WHERE t.server_id=s.id AND t.tag=?3))
  AND (?4='' OR ` + inventoryStatus + `=?4) AND (?5='' OR instr(servox_fold(s.name),?5)>0 OR instr(servox_fold(s.host),?5)>0)`
 
 func scanInventory(row scanner) (InventoryServer, error) {
+	return scanInventoryRow(row, nil)
+}
+func scanInventoryRow(row scanner, facts *RecordedFacts) (InventoryServer, error) {
 	var s InventoryServer
 	var tags string
-	e := row.Scan(&s.ID, &s.Name, &s.Host, &s.Port, &s.GroupID, &s.Country, &s.Description, &s.Status, &s.MaintenanceUntil, &tags, &s.InventoryOnly)
+	fields := []any{&s.ID, &s.Name, &s.Host, &s.Port, &s.GroupID, &s.Country, &s.Description, &s.Status, &s.MaintenanceUntil, &tags, &s.InventoryOnly}
+	if facts != nil {
+		fields = append(fields, &facts.OSID, &facts.OSVersion, &facts.Kernel, &facts.Arch)
+	}
+	e := row.Scan(fields...)
 	if errors.Is(e, sql.ErrNoRows) {
 		return s, ErrInventoryNotFound
 	}

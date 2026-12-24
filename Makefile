@@ -72,11 +72,13 @@ criteria-stage:
 # Catalog verification does not advance the complete-stage boundary.
 .PHONY: inventory-check
 inventory-check: web-build
-	@set -eu; tests=$$($(GO) test -list '^TestS4_(1|11)[A-Z]' ./internal/httpapi); \
-	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow; do \
+	@set -eu; tests=$$($(GO) test -list '^(TestS4_(1|11)[A-Z]|TestHostKey)' ./internal/httpapi); \
+	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow TestHostKeyHTTPDefaultDenyAndRoleChecks TestHostKeyHTTPAllowedFixtureDoesNotExposePeerOrChangeCard; do \
 	  printf '%s\n' "$$tests" | grep -Fxq "$$test" || { echo "Missing inventory check: $$test" >&2; exit 1; }; \
 	done
-	$(GO) test -race -count=1 -run '^(TestS4_(1|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog)' ./internal/validate ./internal/store ./internal/auth ./internal/httpapi
+	@set -eu; tests=$$($(GO) test -list '^TestHostKeyInspectionStopsBeforeAuthentication$$' ./internal/sshx); \
+	  printf '%s\n' "$$tests" | grep -Fxq TestHostKeyInspectionStopsBeforeAuthentication || { echo 'Missing host-key handshake boundary check' >&2; exit 1; }
+	$(GO) test -race -count=1 -run '^(TestS4_(1|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog|TestHostKey|TestMembershipAndCIDR|TestRecordedFacts)' ./internal/validate ./internal/config ./internal/sshx ./internal/store ./internal/auth ./internal/httpapi
 
 gate-stage: fmt lint types docs criteria-stage cov
 

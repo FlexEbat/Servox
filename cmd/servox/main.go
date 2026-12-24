@@ -116,6 +116,7 @@ func runProtected(ctx context.Context, args []string, get func(string) string, o
 		base = proto + "://" + c.Listen
 	}
 	authentication.ConfigureOIDC(base, c.OutboundAllowPrivate)
+	authentication.ConfigureHostKeys(c.HostKeyTargets)
 	jobs, stopJobs := context.WithCancel(ctx)
 	doneJobs := make(chan struct{})
 	go func() { defer close(doneJobs); auditMaintenance(jobs, authentication, log, 24*time.Hour) }()

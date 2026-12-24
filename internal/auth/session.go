@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"servox/internal/secrets"
+	"servox/internal/sshx"
 	"servox/internal/store"
 	"servox/internal/validate"
 	"strconv"
@@ -58,6 +59,7 @@ func MapError(e error) *Fault {
 
 type Service struct {
 	guard       outbound
+	hostKeys    hostKeyInspector
 	redirectURI string
 	db          *store.Store
 	key         secrets.Secret
@@ -68,7 +70,7 @@ type Service struct {
 var defaultDummy = sync.OnceValue(func() string { return hashPassword(token(), policy) })
 
 func New(db *store.Store, key secrets.Secret) *Service {
-	return &Service{db: db, key: key, now: time.Now, dummy: defaultDummy()}
+	return &Service{db: db, key: key, now: time.Now, dummy: defaultDummy(), hostKeys: sshx.NewInspector(nil)}
 }
 
 type Client struct{ IP, Agent string }
