@@ -10,6 +10,7 @@
   import { endpointRevision } from "./detail-data";
   import {
     serviceDraft,
+    serviceDigestAvailable,
     serviceMutation,
     serviceFault,
     type ServiceDraft,
@@ -62,9 +63,23 @@
       !me.needs_enrollment &&
       (me.user.auth_source === "local" || me.user.auth_source === "oidc"),
   );
+  function publicVerification() {
+    return serviceDigestAvailable(
+      window.isSecureContext,
+      globalThis.crypto?.subtle?.digest,
+    );
+  }
+  let digestAvailable = $state(publicVerification());
+  const digestHint: TextKey = window.isSecureContext
+    ? "serviceCryptoUnavailable"
+    : "serviceHTTPSVerify";
   let secure = $derived(location.protocol === "https:" && window.isSecureContext);
   let allowed = $derived(
-    eligible && secure && !!draft && draft.endpoint_revision === shown,
+    eligible &&
+      secure &&
+      digestAvailable &&
+      !!draft &&
+      draft.endpoint_revision === shown,
   );
   let canCreate = $derived(
     allowed && draft?.state === "absent" && item.status !== "host_key_mismatch",
@@ -132,8 +147,22 @@
       live && at === revision && eligible && item.id === id && shown === sent
     );
   }
+  function requireDigest() {
+    if (publicVerification()) return true;
+    digestAvailable = false;
+    clear();
+    return false;
+  }
   async function load() {
-    if (!live || !eligible || busy || mode === "loading" || action) return;
+    if (
+      !live ||
+      !eligible ||
+      busy ||
+      mode === "loading" ||
+      action ||
+      !requireDigest()
+    )
+      return;
     clear();
     if (!(Date.parse(fresh) > Date.now())) {
       await step();
@@ -200,6 +229,7 @@
       await step();
       return;
     }
+    if (!requireDigest()) return;
     typedName = "";
     typedFingerprint = "";
     action = kind;
@@ -217,6 +247,7 @@
       await step();
       return;
     }
+    if (!requireDigest()) return;
     const kind = action,
       body = pending,
       at = ++revision,
@@ -273,6 +304,7 @@
 </script>
 <Card title={tr('serviceTitle')} busy={mode==='loading'||busy}>
 <p>{tr('serviceIntro')}</p>
+{#if !digestAvailable}<p>{tr(digestHint)}</p>{:else}
 {#if !secure}<p>{tr('serviceTLS')}</p>{/if}
 {#if item.status==='host_key_mismatch'}<p>{tr('serviceMismatch')}</p>{/if}
 {#if notice}<p role="status">{tr(notice)}</p>{/if}
@@ -294,5 +326,6 @@
 {#if action==='discard'&&draft}<p><code>{draft.fingerprint}</code></p><FormField label={tr('serviceExpected')}>{#snippet children(id,hint,bad)}<Input {id} disabled={busy} value={typedFingerprint} onchange={x=>typedFingerprint=x} invalid={bad} describedBy={hint} maxlength={128} autocomplete="off"/>{/snippet}</FormField>{/if}
 <button type="button" class={action==='discard'?'danger-outline':undefined} disabled={!pending||busy} aria-busy={busy} onclick={()=>void submit()}>{tr(action==='discard'?'serviceDiscardConfirm':'serviceCreateConfirm')}</button>{/if}
 </Modal>
+{/if}
 {/if}
 </Card>

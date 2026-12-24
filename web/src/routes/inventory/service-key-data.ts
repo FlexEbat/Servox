@@ -5,6 +5,12 @@ import {
   keyObservation,
   recordedInstant,
 } from "./detail-data";
+export function serviceDigestAvailable(
+  secure: boolean,
+  digest: unknown,
+): boolean {
+  return secure && typeof digest === "function";
+}
 export type ServiceAction = "issue" | "discard";
 export type ServiceDraft = {
   state: "absent" | "local_only";

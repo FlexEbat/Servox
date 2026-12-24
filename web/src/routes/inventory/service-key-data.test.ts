@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { APIError } from "../../lib/api";
 import {
   serviceDraft,
+  serviceDigestAvailable,
   serviceMutation,
   serviceFault,
 } from "./service-key-data";
@@ -135,4 +136,12 @@ it("fails closed if the public digest cannot be checked", async () => {
   } finally {
     reject.mockRestore();
   }
+});
+
+it("requires both a trustworthy context and working public digest capability", () => {
+  const digest = () => Promise.resolve(new ArrayBuffer(32));
+  expect(serviceDigestAvailable(true, digest)).toBe(true);
+  expect(serviceDigestAvailable(false, digest)).toBe(false);
+  expect(serviceDigestAvailable(true, undefined)).toBe(false);
+  expect(serviceDigestAvailable(true, "not a function")).toBe(false);
 });

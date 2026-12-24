@@ -62,13 +62,18 @@ async function stub(
     authFailure?: boolean;
     hostKey?: unknown;
     secure?: boolean;
+    insecure?: boolean;
     topology?: unknown;
     recordedStatus?: string;
     serviceKey?: unknown;
   } = {},
 ) {
   const localRoot = fixtureEnv("PW_SERVOX_MAIN");
-  const root = opts.secure ? "https://panel.example.invalid" : localRoot;
+  const root = opts.secure
+    ? "https://panel.example.invalid"
+    : opts.insecure
+      ? "http://panel.invalid"
+      : localRoot;
   const state = {
     foreign: 0,
     unexpected: 0,
@@ -116,8 +121,8 @@ async function stub(
     if (new URL(r.request().url()).origin !== root) {
       state.foreign++;
       await r.abort();
-    } else if (opts.secure) {
-      // Fulfill a virtual HTTPS origin exclusively from the existing local SPA fixture; never visit or resolve the synthetic host.
+    } else if (opts.secure || opts.insecure) {
+      // Fulfill virtual test origins only from the local SPA fixture; never visit or resolve a synthetic host.
       const u = new URL(r.request().url()),
         response = await r.fetch({
           url: localRoot + u.pathname + u.search,
@@ -1495,6 +1500,12 @@ test("Service draft metadata is admin-only and HTTP never offers creation or del
     serviceKey: localService,
   });
   await page.goto(http.root + "/servers/41");
+  expect(
+    await page.evaluate(() => ({
+      secure: window.isSecureContext,
+      digest: typeof globalThis.crypto?.subtle?.digest === "function",
+    })),
+  ).toEqual({ secure: true, digest: true });
   await serviceTab(page).click();
   await serviceLoad(page).click();
   await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
@@ -1642,4 +1653,67 @@ test("A local draft blocks pin replacement, and mismatch allows explicit discard
   expect(f.state.serviceWrites).toHaveLength(1);
   expect(f.state.accepts).toEqual([]);
   expect(f.state.foreign).toBe(0);
+});
+
+test("Nontrustworthy HTTP refuses draft metadata and replacement before a request, without blocking an initial pin", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    insecure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: localService,
+  });
+  await page.goto(f.root + "/servers/41");
+  expect(
+    await page.evaluate(() => ({
+      secure: window.isSecureContext,
+      digest: typeof globalThis.crypto?.subtle?.digest === "function",
+    })),
+  ).toEqual({ secure: false, digest: false });
+  await serviceTab(page).click();
+  const hint = page.getByText(
+    "HTTPS требуется для проверки публичного ключа.",
+    { exact: true },
+  );
+  await expect(hint).toBeVisible();
+  await expect(serviceLoad(page)).toHaveCount(0);
+  await expect(serviceCreate(page)).toHaveCount(0);
+  await expect(serviceDiscard(page)).toHaveCount(0);
+  await expect(page.getByText(servicePublic, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(serviceFingerprint, { exact: true })).toHaveCount(
+    0,
+  );
+  expect(f.state.serviceReads).toBe(0);
+  await tab(page, "Ключ узла").click();
+  await expect(hint).toBeVisible();
+  await request(page).click();
+  await selectSingle(page);
+  await expect(
+    page.getByRole("button", { name: "Заменить ключ", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(f.state.serviceReads).toBe(0);
+  expect(f.state.serviceWrites).toEqual([]);
+  expect(f.state.accepts).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+  await page.unrouteAll();
+  const initial = await stub(page, { insecure: true, fresh: true });
+  await page.goto(initial.root + "/servers/41");
+  await expect(serviceTab(page)).toHaveCount(0);
+  await tab(page, "Ключ узла").click();
+  await request(page).click();
+  await selectSingle(page);
+  await page
+    .getByRole("button", { name: "Закрепить ключ", exact: true })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Закрепить ключ", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(initial.state.serviceReads).toBe(0);
+  expect(initial.state.serviceWrites).toEqual([]);
+  expect(initial.state.accepts).toEqual([]);
+  expect(initial.state.foreign).toBe(0);
 });

@@ -6,7 +6,11 @@
   import Input from "../../lib/ui/Input.svelte";
   import ConfirmStep from "../ConfirmStep.svelte";
   import { api } from "../../lib/api";
-  import { serviceDraft, serviceFault } from "./service-key-data";
+  import {
+    serviceDraft,
+    serviceFault,
+    serviceDigestAvailable,
+  } from "./service-key-data";
   import { tr } from "../identity/model";
   import type { TextKey } from "../../i18n/ru";
   import type { Me } from "../types";
@@ -58,6 +62,13 @@
     live = false;
   let shown = $derived(endpointRevision(item.endpoint_revision));
   const choiceName = $props.id();
+  const canVerifyService = serviceDigestAvailable(
+    window.isSecureContext,
+    globalThis.crypto?.subtle?.digest,
+  );
+  const digestHint: TextKey = window.isSecureContext
+    ? "serviceCryptoUnavailable"
+    : "serviceHTTPSVerify";
   let saved = $derived(item.host_key),
     selected = $derived(
       observed?.find((entry) => entry.key_type === selectedType),
@@ -74,6 +85,7 @@
     canPin = $derived(
       !!selected &&
         !replaceBlocked &&
+        (!saved?.fingerprint || canVerifyService) &&
         !!pinProposal(shown, saved, selected, selected.fingerprint),
     ),
     pendingPin = $derived(pinProposal(shown, saved, selected, typed)),
@@ -239,6 +251,18 @@
       pinOpen = true;
       return;
     }
+    if (
+      !serviceDigestAvailable(
+        window.isSecureContext,
+        globalThis.crypto?.subtle?.digest,
+      )
+    ) {
+      replaceBlocked = true;
+      message = digestHint;
+      await tick();
+      blockHeading?.focus();
+      return;
+    }
     if (!(Date.parse(fresh) > Date.now())) {
       discard();
       await requireStep();
@@ -380,7 +404,7 @@
 <Card title={tr('keyTitle')} busy={mode==='pending'||pinBusy||pinChecking}>
 <p>{tr('keyIntro')}</p>
 <dl class="identity-facts catalog-endpoint"><div><dt>{tr('keyTarget')}</dt><dd>{item.name}</dd></div><div><dt>{tr('invHost')}</dt><dd><code>{item.host}</code></dd></div><div><dt>{tr('invPort')}</dt><dd>{item.port}</dd></div></dl>
-<p>{tr('keyPolicy')}</p>{#if saved?.fingerprint&&(location.protocol!=='https:'||!window.isSecureContext)}<p>{tr('accessTLS')}</p>{/if}
+<p>{tr('keyPolicy')}</p>{#if saved?.fingerprint&&(location.protocol!=='https:'||!window.isSecureContext)}<p>{tr('accessTLS')}</p>{/if}{#if saved?.fingerprint&&!canVerifyService}<p>{tr(digestHint)}</p>{/if}
 <div class="catalog-source-note"><h3>{tr('pinTitle')}</h3>{#if saved?.fingerprint}<dl class="identity-facts"><div><dt>{tr('keyType')}</dt><dd><code>{saved.key_type}</code></dd></div><div><dt>{tr('keyFingerprint')}</dt><dd><code>{saved.fingerprint}</code></dd></div><div><dt>{tr('pinAt')}</dt><dd><time datetime={saved.pinned_at}>{saved.pinned_at}</time></dd></div></dl>{:else}<p>{tr(saved?'pinNone':'pinUnknown')}</p>{/if}</div>
 {#if !shown}<p role="alert">{tr(staleReason)}</p><button type="button" class="secondary" onclick={()=>void refresh()}>{tr('keyRefreshCard')}</button>{:else}
 <button type="button" bind:this={button} aria-disabled={mode==='pending'||pinBusy||pinChecking} aria-busy={mode==='pending'||pinBusy||pinChecking} onclick={()=>void inspect()}>{tr('keyRequest')}</button>
