@@ -310,14 +310,11 @@ func (t *AuthTx) ForgetInventoryServer(id int64, confirmed string) error {
 	if !s.InventoryOnly {
 		return ErrInventoryConflict
 	}
-	row, e := t.InventoryHostKeyTarget(id)
-	if e != nil {
+	// The canonical target SELECT validates the same public wire/date and
+	// inactive marker/credential shape used by the projection. This transaction
+	// owns the committed snapshot; forgetting needs no second public-key read.
+	if _, e = t.InventoryHostKeyTarget(id); e != nil {
 		return e
-	}
-	if row.HasDraft {
-		if _, e := t.serviceKeyProjection(id, row); e != nil {
-			return e
-		}
 	}
 	var busy bool
 	if e = t.db.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM job_run WHERE server_id=?1 AND status IN ('queued','running','unknown'))

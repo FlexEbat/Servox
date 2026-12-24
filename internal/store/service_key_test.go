@@ -301,6 +301,17 @@ func TestInventoryServiceKeyDraftShapeAndStaleName(t *testing.T) {
 		if _, e = tx.ServiceKeyDraft(blank.ID); !errors.Is(e, ErrInventoryConflict) {
 			t.Fatal("unpinned projection")
 		}
+		unpinned, e := tx.InventoryDetail(blank.ID)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.IssueServiceKeyDraft(blank.ID, unpinned.EndpointRevision, unpinned.Name, key, now); !errors.Is(e, ErrInventoryConflict) {
+			t.Fatal("unpinned issuance accepted", e)
+		}
+		if _, e = tx.DiscardServiceKeyDraft(blank.ID, unpinned.EndpointRevision, unpinned.Name, "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", now); !errors.Is(e, ErrInventoryConflict) {
+			t.Fatal("unpinned discard accepted", e)
+		}
+
 		card = pinnedKeyCard(t, tx, "Local shape", now)
 		if _, e = tx.ServiceKeyDraft(999999); !errors.Is(e, ErrInventoryNotFound) {
 			t.Fatal("missing card accepted")
