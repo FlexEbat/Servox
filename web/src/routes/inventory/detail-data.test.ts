@@ -3,6 +3,7 @@ import { APIError } from "../../lib/api";
 import {
   recordedFacts,
   keyObservation,
+  keyObservations,
   inspectionFault,
   detailCard,
   recordedInstant,
@@ -339,4 +340,53 @@ it("only displays bounded recorded topology and ignores opaque diagnostic fields
   expect(detailCard(a).jump_topology).toEqual(a.jump_topology);
   expect(detailCard(a).status).toBe("online");
   expect(detailCard({ ...a, inventory_only: true }).status).toBe("unknown");
+});
+
+it("requires a complete ordered list of unique supported key types matching the advertised preferred key", () => {
+  const types = [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+  ];
+  const keys = types.map((key_type, i) => ({
+    key_type,
+    fingerprint: "SHA256:" + String.fromCharCode(65 + i).repeat(42) + "A",
+  }));
+  const first = keys[0];
+  expect(keyObservations({ ...first, keys: [first] })).toEqual([first]);
+  expect(
+    keyObservations({
+      ...first,
+      keys: keys.map((k) => ({ ...k, opaque: "not rendered" })),
+      raw: "not rendered",
+    }),
+  ).toEqual(keys);
+  expect(keyObservations({ ...keys[2], keys: [keys[2], keys[4]] })).toEqual([
+    keys[2],
+    keys[4],
+  ]);
+  for (const invalid of [
+    undefined,
+    null,
+    [],
+    5,
+    {},
+    first,
+    { ...first, keys: null },
+    { ...first, keys: [] },
+    { ...first, keys: "not-array" },
+    { ...first, keys: [...keys, first] },
+    { ...first, keys: [first, first] },
+    { ...first, keys: [first, { ...first, fingerprint: keys[1].fingerprint }] },
+    { ...first, keys: [first, { ...keys[1], fingerprint: "raw diagnostic" }] },
+    { ...first, keys: [first, { ...keys[1], key_type: "ssh-unknown" }] },
+    { ...first, keys: [first, null] },
+    { ...first, keys: [first, keys[3], keys[2]] },
+    { ...keys[1], keys: [first, keys[1]] },
+    { ...first, fingerprint: keys[1].fingerprint, keys: [first] },
+    { ...first, fingerprint: 17, keys: [first] },
+  ])
+    expect(keyObservations(invalid)).toBeNull();
 });

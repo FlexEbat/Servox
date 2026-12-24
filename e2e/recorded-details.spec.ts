@@ -7,6 +7,20 @@ test.afterEach(async ({ page }) => {
 });
 const fingerprint = "SHA256:" + "A".repeat(43),
   key = { key_type: "ssh-ed25519", fingerprint };
+const keys = [
+  key,
+  ...[
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+  ].map((key_type, i) => ({
+    key_type,
+    fingerprint: "SHA256:" + String.fromCharCode(67 + i).repeat(42) + "A",
+  })),
+];
+const proof = (list = keys.slice(0, 1)) => ({ ...list[0], keys: list });
+
 const firstRevision = "a".repeat(64),
   nextRevision = "b".repeat(64);
 const facts = {
@@ -164,9 +178,10 @@ async function stub(
       state.accepts.push({ body, noBearer: !req.headers().authorization });
       if (state.acceptReply) return state.acceptReply(r);
       const old = state.hostKey;
-      state.hostKey = { ...key, pinned_at: "2026-02-01T00:00:00Z" };
+      const chosen = { key_type: body.key_type, fingerprint: body.fingerprint };
+      state.hostKey = { ...chosen, pinned_at: "2026-02-01T00:00:00Z" };
       state.endpointRevision = nextRevision;
-      return r.fulfill({ json: { old, new: key } });
+      return r.fulfill({ json: { old, new: chosen } });
     }
     if (path === "/servers/hostkey-scan") {
       state.calls.push({
@@ -178,7 +193,7 @@ async function stub(
         return fail(r, 409, "conflict_state");
       state.successfulObservations++;
       if (state.respond) return state.respond(r);
-      return r.fulfill({ json: { ...key, extra: "PRIVATE-DIAGNOSTIC" } });
+      return r.fulfill({ json: { ...proof(), extra: "PRIVATE-DIAGNOSTIC" } });
     }
     state.unexpected++;
     return fail(r, 404, "not_found");
@@ -189,6 +204,13 @@ const tab = (page: Page, name: string) =>
   page.getByRole("tab", { name, exact: true });
 const request = (page: Page) =>
   page.getByRole("button", { name: "Запросить отпечаток", exact: true });
+const keyChoice = (page: Page, type: string) =>
+  page.getByRole("radio", { name: new RegExp(type) });
+const selectSingle = async (page: Page) => {
+  const radio = keyChoice(page, "ssh-ed25519");
+  await expect(radio).not.toBeChecked();
+  await radio.check();
+};
 
 test("Recorded facts are historical, allowlisted and keyboard-readable; viewer maintenance is read-only", async ({
   page,
@@ -289,7 +311,7 @@ test("One explicit cookie-session request for the selected card; no pinning, per
   const hold = new Promise<void>((r) => (release = r));
   f.state.respond = async (r) => {
     await hold;
-    await r.fulfill({ json: { ...key, diagnostic: "PRIVATE-DIAGNOSTIC" } });
+    await r.fulfill({ json: { ...proof(), diagnostic: "PRIVATE-DIAGNOSTIC" } });
   };
   await request(page).click();
   try {
@@ -334,7 +356,7 @@ test("One explicit cookie-session request for the selected card; no pinning, per
   );
   await expect(page.getByText(fingerprint)).toHaveCount(0);
   f.state.respond = async (r) =>
-    r.fulfill({ json: { ...key, fingerprint: "PRIVATE-DIAGNOSTIC" } });
+    r.fulfill({ json: { ...proof(), fingerprint: "PRIVATE-DIAGNOSTIC" } });
   await request(page).click();
   await expect(pane.getByRole("alert")).toHaveText(
     "Не удалось получить отпечаток. Данные ключа не показаны.",
@@ -415,7 +437,7 @@ test("Server-rejected OIDC freshness and late responses cannot leave an old fing
   const hold = new Promise<void>((r) => (release = r));
   f.state.respond = async (r) => {
     await hold;
-    await r.fulfill({ json: key }).catch(() => undefined);
+    await r.fulfill({ json: proof() }).catch(() => undefined);
   };
   await request(page).click();
   try {
@@ -610,6 +632,7 @@ test("A local administrator accepts only an independently typed full fingerprint
   expect(f.state.accepts).toEqual([]);
   await request(page).click();
   await expect(page.getByText(fingerprint, { exact: true })).toBeVisible();
+  await selectSingle(page);
   await page
     .getByRole("button", { name: "Закрепить ключ", exact: true })
     .click();
@@ -690,6 +713,7 @@ test("An observed host-key mismatch never replaces the stored pin silently; a st
     }),
   ).toBeVisible();
   expect(f.state.accepts).toEqual([]);
+  await selectSingle(page);
   const replace = page.getByRole("button", {
     name: "Заменить ключ",
     exact: true,
@@ -749,6 +773,7 @@ test("A rejected step-up during trust acceptance discards the proof and typed co
   await page.goto(f.root + "/servers/41");
   await tab(page, "Ключ узла").click();
   await request(page).click();
+  await selectSingle(page);
   await page
     .getByRole("button", { name: "Закрепить ключ", exact: true })
     .click();
@@ -1050,6 +1075,202 @@ test("A stale or changed pinned key closes the secure credential form until an e
   await expect(pass).toHaveValue("");
   expect(f.state.verifications).toHaveLength(1);
   expect(f.state.calls).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("A signed five-key list allows one explicit keyboard choice and pins exactly that nonpreferred key", async ({
+  page,
+}) => {
+  const f = await stub(page, { fresh: true });
+  f.state.respond = (r) =>
+    r.fulfill({ json: { ...proof(keys), extra: "PRIVATE-DIAGNOSTIC" } });
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  await request(page).click();
+  const pane = page.getByRole("tabpanel", { name: "Ключ узла", exact: true });
+  await expect(pane.getByRole("radio")).toHaveCount(5);
+  for (const key of keys) {
+    await expect(
+      pane.getByText(key.fingerprint, { exact: true }),
+    ).toBeVisible();
+    await expect(keyChoice(page, key.key_type)).not.toBeChecked();
+  }
+  const accept = page.getByRole("button", {
+    name: "Закрепить ключ",
+    exact: true,
+  });
+  await expect(accept).toHaveCount(0);
+  expect(f.state.accepts).toEqual([]);
+  const first = keyChoice(page, keys[0].key_type),
+    selected = keyChoice(page, keys[1].key_type);
+  await first.focus();
+  await page.keyboard.press("Space");
+  await expect(first).toBeChecked();
+  await page.keyboard.press("ArrowDown");
+  await expect(selected).toBeFocused();
+  await expect(selected).toBeChecked();
+  await expect(first).not.toBeChecked();
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await accept.click();
+  const modal = page.getByRole("dialog", {
+    name: "Закрепить ключ",
+    exact: true,
+  });
+  await expect(
+    modal.getByText(keys[1].fingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    modal.getByText(keys[0].fingerprint, { exact: true }),
+  ).toHaveCount(0);
+  const typed = modal.getByLabel("Ожидаемый отпечаток SHA256", { exact: true }),
+    confirm = modal.getByRole("button", {
+      name: "Подтвердить отпечаток",
+      exact: true,
+    });
+  await expect(typed).toHaveValue("");
+  await typed.fill(keys[0].fingerprint);
+  await expect(confirm).toBeDisabled();
+  await typed.fill(keys[1].fingerprint);
+  await confirm.click();
+  await expect(modal).toBeHidden();
+  await expect(
+    page.getByText(keys[1].fingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(pane.getByRole("radio")).toHaveCount(0);
+  expect(f.state.accepts).toEqual([
+    {
+      body: {
+        endpoint_revision: firstRevision,
+        ...keys[1],
+        previous_fingerprint: "",
+        previous_key_type: "",
+      },
+      noBearer: true,
+    },
+  ]);
+  expect(f.state.calls).toHaveLength(1);
+  expect(f.state.details).toBe(2);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("A remembered nonpreferred key matches the complete list and choosing it does not offer a trust replacement", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    fresh: true,
+    hostKey: { ...keys[3], pinned_at: "2026-01-01T00:00:00Z" },
+  });
+  f.state.respond = (r) => r.fulfill({ json: proof(keys) });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  await request(page).click();
+  await expect(
+    page.getByText("Сохранённый ключ найден среди полученных ключей.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const replace = page.getByRole("button", {
+    name: "Заменить ключ",
+    exact: true,
+  });
+  await keyChoice(page, keys[3].key_type).check();
+  await expect(replace).toHaveCount(0);
+  await keyChoice(page, keys[4].key_type).check();
+  await expect(replace).toBeVisible();
+  await replace.click();
+  const modal = page.getByRole("dialog", {
+    name: "Заменить ключ",
+    exact: true,
+  });
+  await expect(
+    modal.getByText(keys[3].fingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    modal.getByText(keys[4].fingerprint, { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modal).toBeHidden();
+  expect(f.state.accepts).toEqual([]);
+  expect(f.state.calls).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+});
+
+test("Incomplete or malformed key projections and a stale card discard the entire list and chosen trust action", async ({
+  page,
+}) => {
+  const f = await stub(page, { fresh: true });
+  f.state.respond = (r) => r.fulfill({ json: proof(keys) });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Ключ узла").click();
+  await request(page).click();
+  await keyChoice(page, keys[2].key_type).check();
+  const pane = page.getByRole("tabpanel", { name: "Ключ узла", exact: true }),
+    accept = page.getByRole("button", { name: "Закрепить ключ", exact: true });
+  await expect(accept).toBeVisible();
+  for (const invalid of [
+    key,
+    { ...key, keys: [] },
+    { ...key, keys: [key, key] },
+    { ...key, keys: [key, { ...keys[1], fingerprint: "PRIVATE-DIAGNOSTIC" }] },
+    { ...keys[1], keys: [key, keys[1]] },
+    { ...key, keys: [key, keys[3], keys[1]] },
+  ]) {
+    f.state.respond = (r) => r.fulfill({ json: invalid });
+    await request(page).click();
+    await expect(pane.getByRole("alert")).toHaveText(
+      "Не удалось получить отпечаток. Данные ключа не показаны.",
+    );
+    await expect(pane.getByRole("radio")).toHaveCount(0);
+    await expect(accept).toHaveCount(0);
+    for (const key of keys)
+      await expect(
+        pane.getByText(key.fingerprint, { exact: true }),
+      ).toHaveCount(0);
+    await expect(
+      page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+    ).toHaveCount(0);
+  }
+  f.state.respond = (r) => r.fulfill({ json: proof(keys) });
+  await request(page).click();
+  await expect(pane.getByRole("radio")).toHaveCount(5);
+  await expect(accept).toHaveCount(0);
+  await keyChoice(page, keys[2].key_type).check();
+  f.state.endpointRevision = nextRevision;
+  f.state.port = 2208;
+  await request(page).click();
+  await expect(pane.getByRole("radio")).toHaveCount(0);
+  await expect(accept).toHaveCount(0);
+  await expect(pane.getByRole("alert")).toHaveText(
+    "Данные адреса карточки устарели. Обновите карточку перед новым запросом.",
+  );
+  await pane
+    .getByRole("button", { name: "Обновить карточку", exact: true })
+    .click();
+  await expect(pane.getByText("2208", { exact: true })).toBeVisible();
+  await expect(pane.getByRole("radio")).toHaveCount(0);
+  const callsBefore = f.state.calls.length;
+  await request(page).click();
+  await expect(pane.getByRole("radio")).toHaveCount(5);
+  for (const key of keys)
+    await expect(keyChoice(page, key.key_type)).not.toBeChecked();
+  expect(f.state.calls).toHaveLength(callsBefore + 1);
+  expect(f.state.calls.at(-1)?.body).toEqual({
+    server_id: "41",
+    endpoint_revision: nextRevision,
+  });
+  expect(f.state.accepts).toEqual([]);
   expect(f.state.foreign).toBe(0);
   expect(f.state.unexpected).toBe(0);
 });
