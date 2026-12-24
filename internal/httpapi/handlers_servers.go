@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,6 +22,8 @@ var inventoryRoutes = []route{
 	{"GET", "servers", "servers.list", "", ""}, {"POST", "servers", "servers.create", serverFields, "server.create"}, {"GET", "servers/{id}", "servers.get", "", ""}, {"PATCH", "servers/{id}", "servers.patch", serverFields, "server.update"}, {"DELETE", "servers/{id}", "servers.forget", "mode confirm_name", "server.forget"},
 	{"PUT", "servers/{id}/maintenance", "servers.maintenance", "until", "server.maintenance"},
 	{"POST", "servers/hostkey-scan", "servers.hostkey", "server_id endpoint_revision", "server.hostkey_check"},
+	{"POST", "servers/{id}/hostkey/accept", "servers.hostkey.accept", "endpoint_revision fingerprint key_type previous_fingerprint previous_key_type", "server.hostkey_accept"},
+	{"POST", "servers/{id}/verify-access", "servers.access.verify", "endpoint_revision username method password private_key passphrase", "server.access_verify"},
 }
 
 func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {
@@ -55,7 +59,9 @@ func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {
 				return in, &auth.Fault{Status: 400, Code: string(c), Field: "tag"}
 			}
 		}
-		if f.Status != "" && f.Status != "offline" && f.Status != "unknown" {
+		switch f.Status {
+		case "", "unknown", "online", "offline", "provisioning", "error", "host_key_mismatch", "auth_failed":
+		default:
 			return in, badField("status")
 		}
 		term, c := validate.Text(q.Get("q"), validate.TextRule{Field: "q", Name: true, Max: 253})
@@ -91,5 +97,46 @@ func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {
 	if e == nil && strings.HasSuffix(rt.op, ".patch") && len(in.Identity) == 0 {
 		return in, badField("")
 	}
+	return in, e
+}
+
+const maxAccessBody = 32 * 1024
+
+// The middleware enforces min(global, maxAccessBody) at ingress. This path
+// runs only after transport/session authorization, and reads directly into a
+// single bounded owned buffer. The full allocation, including any overflow
+// byte or partial read, is wiped on every outcome. No growing ReadAll copies.
+func readAccessInput(r *http.Request, rt route, id string) (auth.Input, error) {
+	in := auth.Input{ID: id}
+	if r.URL.RawQuery != "" {
+		return in, badField("")
+	}
+	raw := make([]byte, maxAccessBody+1)
+	defer clear(raw)
+	n := 0
+	if r.Body == nil {
+		return in, badField("")
+	}
+	for n < len(raw) {
+		count, e := r.Body.Read(raw[n:])
+		n += count
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return in, parseError(e)
+		}
+		if count == 0 {
+			return in, badField("")
+		}
+	}
+	if n > maxAccessBody {
+		return in, &auth.Fault{Status: 413, Code: "body_too_large"}
+	}
+	if !utf8.Valid(raw[:n]) {
+		return in, badField("")
+	}
+	var e error
+	in.Identity, e = objectInput(bytes.NewReader(raw[:n]), rt.fields)
 	return in, e
 }

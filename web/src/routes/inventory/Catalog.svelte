@@ -138,7 +138,7 @@
 {:else if refPhase==='failed'}<Card title={tr('invLoadingTools')}><p role="alert">{tr('invRefsFailed')}</p><button class="secondary" onclick={()=>void refs()}>{tr('invRefRetry')}</button></Card>
 {:else}{#key resetKey}<Filters {groups} {tags} {apply} applied={filters}/>{/key}{/if}
 <Card title={tr('invList')} busy={phase==='loading'}>
-{#if me.user.role==='admin'}<div class="identity-actions"><button disabled={refPhase!=='ready'} onclick={()=>{created=undefined;editing=true}}>{tr('invNew')}</button></div>{/if}
+{#if me.user.role==='admin'}<div class="identity-actions"><button disabled={refPhase!=='ready'} onclick={()=>{created=undefined;editing=true}}>{tr('invNew')}</button><a class="identity-link" href="/servers/new">{tr('invWizardOpen')}</a></div>{/if}
 {#if created}<p role="status">{tr('invCreated')} <a href={'/servers/'+created.id}>{created.name}</a></p>{/if}
 {#if phase==='loading'}<Skeleton label={tr('invLoading')}/>{:else if phase==='failed'}<p role="alert">{failure}</p><button class="secondary" onclick={()=>void load()}>{tr('invListRetry')}</button>
 {:else if !records.length}<EmptyState title={tr(Object.values(filters).some(Boolean)?'invNoResults':'invEmpty')} detail={tr(Object.values(filters).some(Boolean)?'invNoResultsHint':'invEmptyHint')}/>

@@ -24,8 +24,16 @@ func identityRoute(op string) bool {
 	return strings.HasPrefix(op, "audit.") || strings.HasPrefix(op, "tokens.") || strings.HasPrefix(op, "settings.")
 }
 func badField(key string) error { return &auth.Fault{Status: 400, Code: "invalid_json", Field: key} }
-func objectInput(r io.Reader, fields string) (map[string]json.RawMessage, error) {
+func objectInput(r io.Reader, fields string) (_ map[string]json.RawMessage, err error) {
 	m := map[string]json.RawMessage{}
+	defer func() {
+		if err != nil {
+			for _, raw := range m {
+				clear(raw)
+			}
+		}
+	}()
+
 	if r == nil {
 		return m, nil
 	}

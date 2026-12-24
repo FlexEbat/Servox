@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"encoding/base64"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -61,3 +62,32 @@ func RecordedFact(field, raw string) string {
 
 // EndpointRevision validates the opaque detail snapshot, not an address or credential.
 func EndpointRevision(raw string) bool { return revisionDigest.MatchString(raw) }
+
+// HostFingerprint requires the canonical, unpadded public SHA256 digest, not
+// a free-form peer string, private key or other secret.
+func HostFingerprint(v string) bool {
+	raw, ok := strings.CutPrefix(v, "SHA256:")
+	if !ok || len(raw) != 43 {
+		return false
+	}
+	digest, e := base64.RawStdEncoding.Strict().DecodeString(raw)
+	return e == nil && len(digest) == 32
+}
+func HostKeyType(v string) bool {
+	switch v {
+	case "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa":
+		return true
+	default:
+		return false
+	}
+}
+
+// HostKeyDNSName is the exact owner-approved ASCII name, without a search
+// suffix, IP alias, trailing dot, wildcard or single-label resolver shortcut.
+func HostKeyDNSName(name string) bool {
+	if len(name) > 253 || !strings.Contains(name, ".") || name != strings.ToLower(name) || !hostLabels.MatchString(name) {
+		return false
+	}
+	suffix := name[strings.LastIndexByte(name, '.')+1:]
+	return strings.Trim(suffix, "0123456789-") != ""
+}

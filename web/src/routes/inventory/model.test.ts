@@ -13,6 +13,8 @@ import {
   issue,
   groupName,
   statusText,
+  recordedStatuses,
+  storedStatus,
   selectedOnPage,
 } from "./model";
 
@@ -231,6 +233,7 @@ describe("offline catalog values", () => {
       "Тест",
     );
     expect(statusText("offline")).toContain("пометка");
+    expect(statusText("host_key_mismatch")).toContain("ключ узла изменился");
     expect(statusText("unknown")).toContain("не проверялась");
     const error = (c: string, f = "") =>
       new APIError(400, {
@@ -294,4 +297,15 @@ it("BUG-38: normalizes catalog names before counting but preserves valid free te
   expect(
     validateDraft({ ...base, description: "e\u0301".repeat(251) }),
   ).toMatchObject({ field: "description" });
+});
+
+it("only names assigned historical statuses and never labels a local card online", () => {
+  for (const status of recordedStatuses) {
+    expect(storedStatus(status, false)).toBe(status);
+    expect(statusText(status, true)).toContain("Сохранённая пометка:");
+  }
+  for (const status of ["online", "provisioning", "error", "auth_failed"])
+    expect(storedStatus(status, true)).toBe("unknown");
+  expect(storedStatus(null, false)).toBe("unknown");
+  expect(storedStatus("unexpected", true)).toBe("unknown");
 });

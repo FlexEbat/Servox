@@ -7,6 +7,11 @@ import {
   detailCard,
   recordedInstant,
   endpointRevision,
+  storedHostKey,
+  pinProposal,
+  recordedTopology,
+  topologyLabel,
+  topologyStates,
 } from "./detail-data";
 it("only displays allowlisted and bounded recorded values with no control or free text", () => {
   const none = { os_id: "", os_version: "", kernel: "", arch: "" };
@@ -208,4 +213,130 @@ it("uses only a strict revision from the current local DTO, never a previous sna
   expect(
     detailCard({ ...card, endpoint_revision: "malformed" }).endpoint_revision,
   ).toBe("");
+});
+
+it("rejects malformed or unavailable stored trust and only proposes a different independently confirmed canonical observation", () => {
+  const now = "2026-01-01T00:00:00Z",
+    observation = {
+      fingerprint: "SHA256:" + "A".repeat(43),
+      key_type: "ssh-ed25519",
+    },
+    old = { fingerprint: "", key_type: "", pinned_at: "" };
+  const rev = "a".repeat(64),
+    pin = { ...observation, pinned_at: now };
+  expect(storedHostKey(old)).toEqual(old);
+  const card = {
+    id: "41",
+    name: "Sample",
+    host: "127.0.0.1",
+    port: 22,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "host_key_mismatch" as const,
+    maintenance_until: null,
+    inventory_only: true,
+    endpoint_revision: rev,
+    host_key: pin,
+  };
+  expect(detailCard(card).host_key).toEqual(pin);
+  expect(detailCard(card).status).toBe("host_key_mismatch");
+  expect(
+    detailCard({ ...card, inventory_only: false }).host_key,
+  ).toBeUndefined();
+  expect(detailCard({ ...card, host_key: undefined }).host_key).toBeUndefined();
+
+  expect(storedHostKey({ ...pin, raw: "ignored" })).toEqual(pin);
+  for (const input of [
+    undefined,
+    null,
+    {},
+    [],
+    { ...pin, pinned_at: "" },
+    { ...pin, key_type: "raw" },
+    { ...old, pinned_at: now },
+    { ...pin, fingerprint: "PRIVATE" },
+    { ...pin, pinned_at: "n/a" },
+  ])
+    expect(storedHostKey(input)).toBeUndefined();
+  expect(pinProposal(rev, old, observation, observation.fingerprint)).toEqual({
+    endpoint_revision: rev,
+    ...observation,
+    previous_fingerprint: "",
+    previous_key_type: "",
+  });
+  const previous = { ...pin, fingerprint: "SHA256:" + "B".repeat(42) + "A" };
+  expect(
+    pinProposal(rev, previous, observation, observation.fingerprint),
+  ).toEqual({
+    endpoint_revision: rev,
+    ...observation,
+    previous_fingerprint: previous.fingerprint,
+    previous_key_type: previous.key_type,
+  });
+  for (const result of [
+    pinProposal("", old, observation, observation.fingerprint),
+    pinProposal(rev, undefined, observation, observation.fingerprint),
+    pinProposal(rev, pin, observation, observation.fingerprint),
+    pinProposal(rev, old, null, ""),
+    pinProposal(rev, old, observation, observation.fingerprint + " "),
+  ])
+    expect(result).toBeNull();
+});
+
+it("only displays bounded recorded topology and ignores opaque diagnostic fields", () => {
+  for (const topology_state of topologyStates) {
+    const valid = { jump_server_id: "42", topology_state, dependent_count: 2 };
+    expect(recordedTopology({ ...valid, error: "not rendered" })).toEqual(
+      valid,
+    );
+    expect(topologyLabel(topology_state)).toBeTruthy();
+  }
+  expect(
+    recordedTopology({
+      jump_server_id: null,
+      topology_state: "direct",
+      dependent_count: 0,
+    }),
+  ).toEqual({
+    jump_server_id: null,
+    topology_state: "direct",
+    dependent_count: 0,
+  });
+  for (const v of [
+    undefined,
+    null,
+    {},
+    [],
+    { jump_server_id: "0", topology_state: "direct", dependent_count: 0 },
+    { jump_server_id: 42, topology_state: "direct", dependent_count: 0 },
+    { jump_server_id: "42\n", topology_state: "direct", dependent_count: 0 },
+    { jump_server_id: null, topology_state: "unsupported", dependent_count: 0 },
+    { jump_server_id: null, topology_state: "direct", dependent_count: -1 },
+    { jump_server_id: null, topology_state: "direct", dependent_count: 1.2 },
+    { jump_server_id: null, topology_state: "direct", dependent_count: "2" },
+  ])
+    expect(recordedTopology(v)).toBeUndefined();
+  const a = {
+    id: "42",
+    name: "Sample",
+    host: "sample.invalid",
+    port: 22,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "online" as const,
+    maintenance_until: null,
+    inventory_only: false,
+    jump_topology: {
+      jump_server_id: null,
+      topology_state: "direct" as const,
+      dependent_count: 0,
+    },
+  };
+  expect(detailCard(a).jump_topology).toEqual(a.jump_topology);
+  expect(detailCard(a).status).toBe("online");
+  expect(detailCard({ ...a, inventory_only: true }).status).toBe("unknown");
 });

@@ -1,4 +1,8 @@
-import type { RecordedFacts } from "./detail-data";
+import type {
+  RecordedFacts,
+  StoredHostKey,
+  RecordedTopology,
+} from "./detail-data";
 import { APIError } from "../../lib/api";
 import { ru, type TextKey } from "../../i18n/ru";
 import { tr } from "../identity/model";
@@ -17,13 +21,42 @@ export interface CardValues {
   description: string;
   tags: string[];
 }
+export const recordedStatuses = [
+  "unknown",
+  "offline",
+  "host_key_mismatch",
+  "provisioning",
+  "online",
+  "error",
+  "auth_failed",
+] as const;
+export type RecordedStatus = (typeof recordedStatuses)[number];
+export function storedStatus(status: unknown, local: boolean): RecordedStatus {
+  if (
+    status === "unknown" ||
+    status === "offline" ||
+    status === "host_key_mismatch"
+  )
+    return status;
+  if (
+    !local &&
+    (status === "provisioning" ||
+      status === "online" ||
+      status === "error" ||
+      status === "auth_failed")
+  )
+    return status;
+  return "unknown";
+}
 export interface Server extends CardValues {
   id: string;
-  status: "unknown" | "offline";
+  status: RecordedStatus;
   maintenance_until: string | null;
   inventory_only: boolean;
   recorded_facts?: RecordedFacts;
   endpoint_revision?: string;
+  host_key?: StoredHostKey;
+  jump_topology?: RecordedTopology;
 }
 export interface Draft {
   name: string;
@@ -68,8 +101,21 @@ export function groupName(id: string | null, groups: Group[]) {
     ? (groups.find((g) => g.id === id)?.name ?? tr("invGroupNumber", { id }))
     : tr("invNoGroup");
 }
-export const statusText = (s: Server["status"]) =>
-  tr(s === "offline" ? "invOffline" : "invUnknown");
+const statusLabels: Record<RecordedStatus, TextKey> = {
+  unknown: "invStoredUnknown",
+  offline: "invOffline",
+  host_key_mismatch: "invMismatch",
+  provisioning: "invStoredProvisioning",
+  online: "invStoredOnline",
+  error: "invStoredError",
+  auth_failed: "invStoredAuthFailed",
+};
+export function statusText(s: RecordedStatus, managed = false) {
+  const status = storedStatus(s, !managed);
+  return tr(
+    !managed && status === "unknown" ? "invUnknown" : statusLabels[status],
+  );
+}
 export function selectedOnPage(old: string[], ids: string[], add: boolean) {
   const set = new Set(old);
   for (const id of ids)

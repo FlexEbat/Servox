@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import AppShell from "../lib/ui/AppShell.svelte";
   import Catalog from "./inventory/Catalog.svelte";
+  import NewCard from "./inventory/NewCard.svelte";
   import InventoryDetail from "./inventory/Detail.svelte";
   import { routeID } from "./inventory/model";
   import Audit from "./audit/Audit.svelte";
@@ -62,6 +63,12 @@
       if (v.user.role === "admin")
         screen =
           path === "/users" ? "users" : path === "/audit" ? "audit" : "settings";
+      else {
+        screen = "authProblem";
+        problem = errorText("ru", "forbidden");
+      }
+    } else if (path === "/servers/new") {
+      if (v.user.role === "admin") screen = "inventoryNew";
       else {
         screen = "authProblem";
         problem = errorText("ru", "forbidden");
@@ -185,7 +192,10 @@
                 {
                   href: "/servers",
                   label: tr("inventory"),
-                  current: path === "/servers" || !!routeID(path),
+                  current:
+                    path === "/servers" ||
+                    path === "/servers/new" ||
+                    !!routeID(path),
                 },
               ]
             : []),
@@ -205,7 +215,7 @@
 {#if path==='/'}
 <AppShell {nav} signedIn={!!me} locale={me?.user.locale} profileTheme={me?.user.theme}/>
 {:else}<AppShell {nav} section={tr(screen)} locale={me?.user.locale} profileTheme={me?.user.theme}>{#snippet content()}
-<div class={["account", ["profile","users","audit","tokens","settings","inventory","inventoryCard"].includes(screen) ? "workspace" : "task"]}><h1>{tr(screen)}</h1>
+<div class={["account", ["profile","users","audit","tokens","settings","inventory","inventoryCard","inventoryNew"].includes(screen) ? "workspace" : "task"]}><h1>{tr(screen)}</h1>
 {#if screen==='load'}<p role="status">{tr('load')}</p>
 {:else if screen==='setup'}<Setup submit={setup}/>
 {:else if screen==='login'}<Login submit={login} {oidcEnabled} {localLoginEnabled} {next}/>
@@ -218,6 +228,7 @@
 {:else if screen==='profile'&&me}<Profile {me} reload={current} enroll={()=>{enrollment=undefined;screen='enroll'}} {logout}/>
 {:else if screen==='users'&&me}<Users {me}/>
 {:else if screen==='inventory'&&me}<Catalog {me}/>
+{:else if screen==='inventoryNew'&&me}<NewCard/>
 {:else if screen==='inventoryCard'&&me}<InventoryDetail {me} id={routeID(path)}/>
 {:else if screen==='audit'&&me}<Audit {me}/>
 {:else if screen==='tokens'&&me}<Tokens {me}/>

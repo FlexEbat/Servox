@@ -72,13 +72,15 @@ criteria-stage:
 # Catalog verification does not advance the complete-stage boundary.
 .PHONY: inventory-check
 inventory-check: web-build
-	@set -eu; tests=$$($(GO) test -list '^(TestS4_(1|11)[A-Z]|TestHostKey)' ./internal/httpapi); \
-	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow TestHostKeyHTTPDefaultDenyAndRoleChecks TestHostKeyHTTPAllowedFixtureDoesNotExposePeerOrChangeCard; do \
+	@set -eu; tests=$$($(GO) test -list '^(TestS4_(1|11)[A-Z]|TestHostKey|TestVerifiedAccess)' ./internal/httpapi); \
+	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow TestHostKeyHTTPDefaultDenyAndRoleChecks TestHostKeyHTTPAllowedFixtureDoesNotExposePeerOrChangeCard TestHostKeyTrustAndVerifyHTTPDefaultDeny TestVerifiedAccessRequiresActualTLSAndBoundedBody; do \
 	  printf '%s\n' "$$tests" | grep -Fxq "$$test" || { echo "Missing inventory check: $$test" >&2; exit 1; }; \
 	done
-	@set -eu; tests=$$($(GO) test -list '^TestHostKeyInspectionStopsBeforeAuthentication$$' ./internal/sshx); \
-	  printf '%s\n' "$$tests" | grep -Fxq TestHostKeyInspectionStopsBeforeAuthentication || { echo 'Missing host-key handshake boundary check' >&2; exit 1; }
-	$(GO) test -race -count=1 -run '^(TestS4_(1|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog|TestHostKey|TestMembershipAndCIDR|TestRecordedFacts|TestEndpointRevision)' ./internal/validate ./internal/config ./internal/sshx ./internal/store ./internal/auth ./internal/httpapi
+	@set -eu; tests=$$($(GO) test -list '^(TestHostKeyInspectionStopsBeforeAuthentication|TestVerifiedAccessActualPanelHandler|TestVerifiedAccessNeverAuthenticatesOnPinMismatch)$$' ./internal/sshx); \
+	  for test in TestHostKeyInspectionStopsBeforeAuthentication TestVerifiedAccessActualPanelHandler TestVerifiedAccessNeverAuthenticatesOnPinMismatch; do \
+	  printf '%s\n' "$$tests" | grep -Fxq "$$test" || { echo "Missing SSH boundary check: $$test" >&2; exit 1; }; \
+	done
+	$(GO) test -race -count=1 -run '^(TestS4_(1|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog|TestHostKey|TestMembershipAndCIDR|TestRecordedFacts|TestEndpointRevision|TestVerifiedAccess)' ./internal/validate ./internal/config ./internal/sshx ./internal/store ./internal/auth ./internal/httpapi
 
 gate-stage: fmt lint types docs criteria-stage cov
 

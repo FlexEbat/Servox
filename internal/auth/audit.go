@@ -18,9 +18,10 @@ func LocalAuditContext(ctx context.Context, op string) context.Context {
 
 type eventKey struct{}
 type eventInfo struct {
-	enabled       bool
-	record        audit.Record
-	hostKeyIntent bool
+	enabled           bool
+	record            audit.Record
+	hostKeyIntent     bool
+	terminalCommitted bool
 }
 
 func AuditContext(ctx context.Context, action, id, remote string) context.Context {
@@ -100,13 +101,24 @@ func (s *Service) event(t *store.AuthTx, ctx context.Context, override, result s
 // Only a SELECT of an already committed, authorized card can bind this
 // request's terminal audit to the server. Never attach a speculative new ID.
 func markKnownHostKeyTarget(ctx context.Context, id int64, intentCommitted bool) {
-	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && v.record.Action == "server.hostkey_check" {
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && (v.record.Action == "server.hostkey_check" || v.record.Action == "server.hostkey_accept" || v.record.Action == "server.access_verify") {
 		v.record.EntityID = id
 		v.record.ServerID = id
 		v.hostKeyIntent = intentCommitted
 	}
 }
+
+// Mark only after the transaction containing both the state change and its
+// terminal event has committed. The middleware must not append it twice.
+func markTerminalAuditCommitted(ctx context.Context) {
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && v.hostKeyIntent {
+		v.terminalCommitted = true
+	}
+}
 func (s *Service) FailedAudit(ctx context.Context, status int) error {
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && v.terminalCommitted {
+		return nil
+	}
 	// Preserve the terminal event for a committed inspection intent even when
 	// the caller disconnected. Only this bounded audit write may outlive the
 	// request; the actual inspection and all authorization use its context.

@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import Card from "../../lib/ui/Card.svelte";
+  import Modal from "../../lib/ui/Modal.svelte";
+  import FormField from "../../lib/ui/FormField.svelte";
+  import Input from "../../lib/ui/Input.svelte";
   import ConfirmStep from "../ConfirmStep.svelte";
   import { api } from "../../lib/api";
   import { tr } from "../identity/model";
@@ -10,6 +13,7 @@
   import {
     keyObservation,
     endpointRevision,
+    pinProposal,
     inspectionFault,
     type Observation,
   } from "./detail-data";
@@ -21,24 +25,45 @@
     renew,
     stale,
     refresh,
+    staleReason,
   }: {
     item: Server;
     me: Me;
     fresh: string;
     invalidate: () => void;
     renew: () => Promise<void>;
-    stale: (serverID: string, shown: string) => void;
+    stale: (
+      serverID: string,
+      shown: string,
+      reason?: "keyStale" | "pinProofChanged",
+    ) => void;
     refresh: () => Promise<void>;
+    staleReason: "keyStale" | "pinProofChanged";
   } = $props();
   let mode = $state<"idle" | "pending" | "step" | "observed" | "failed">("idle"),
     observed = $state<Observation | null>(null),
-    message = $state<TextKey | null>(null);
+    message = $state<TextKey | null>(null),
+    pinOpen = $state(false),
+    pinBusy = $state(false),
+    typed = $state("");
   let button = $state<HTMLButtonElement>(),
     guide = $state<HTMLElement>();
   let active: AbortController | undefined,
     revision = 0,
     live = false;
   let shown = $derived(endpointRevision(item.endpoint_revision));
+  let saved = $derived(item.host_key),
+    mismatch = $derived(
+      !!saved?.fingerprint &&
+        !!observed &&
+        (saved.fingerprint !== observed.fingerprint ||
+          saved.key_type !== observed.key_type),
+    ),
+    canPin = $derived(
+      !!observed && !!pinProposal(shown, saved, observed, observed.fingerprint),
+    ),
+    pendingPin = $derived(pinProposal(shown, saved, observed, typed)),
+    pinLabel: TextKey = $derived(saved?.fingerprint ? "pinReplace" : "pinAccept");
   let eligible = $derived(
     item.inventory_only === true &&
       me.user.role === "admin" &&
@@ -50,14 +75,19 @@
     active?.abort();
     active = undefined;
     observed = null;
+    pinOpen = false;
+    pinBusy = false;
+    typed = "";
     mode = "idle";
     message = null;
   }
   onMount(() => {
     live = true;
     const hide = () => {
+      const wasAccepting = pinBusy;
       live = false;
       discard();
+      if (wasAccepting) stale(item.id, shown);
     };
     const show = () => {
       live = true;
@@ -95,7 +125,8 @@
     }
   }
   async function inspect() {
-    if (!live || !eligible || !shown || mode === "pending") return;
+    if (!live || !eligible || !shown || mode === "pending" || pinOpen || pinBusy)
+      return;
     // A selected tab, a completed step-up and a retryable failure never issue a request.
     observed = null;
     message = null;
@@ -138,9 +169,9 @@
         return;
       observed = null;
       const key = inspectionFault(e);
-      if (key === "keyStale") {
+      if (key === "keyStale" || key === "pinProofChanged") {
         discard();
-        stale(serverID, sentRevision);
+        stale(serverID, sentRevision, key);
         return;
       }
       if (key === "keyStep") {
@@ -153,15 +184,95 @@
       if (at === revision) active = undefined;
     }
   }
+  function openPin() {
+    if (!live || !eligible || !canPin || pinBusy) return;
+    typed = "";
+    pinOpen = true;
+  }
+  function closePin() {
+    if (pinBusy) return;
+    typed = "";
+    pinOpen = false;
+  }
+  async function acceptPin() {
+    if (!live || !eligible || !pinOpen || pinBusy || !pendingPin) return;
+    if (!(Date.parse(fresh) > Date.now())) {
+      discard();
+      await requireStep();
+      return;
+    }
+    const body = pendingPin,
+      serverID = item.id,
+      at = ++revision,
+      sentRevision = shown;
+    const controller = new AbortController();
+    active = controller;
+    pinBusy = true;
+    typed = "";
+    try {
+      await api("/servers/" + serverID + "/hostkey/accept", {
+        method: "POST",
+        body,
+        signal: controller.signal,
+      });
+      if (
+        !live ||
+        at !== revision ||
+        !eligible ||
+        serverID !== item.id ||
+        shown !== sentRevision
+      )
+        return;
+      // The detail GET, not a local optimistic value, describes the committed pin.
+      discard();
+      await refresh();
+    } catch (e) {
+      if (
+        !live ||
+        at !== revision ||
+        serverID !== item.id ||
+        shown !== sentRevision
+      )
+        return;
+      const fault = inspectionFault(e);
+      discard();
+      if (fault === "keyStale" || fault === "pinProofChanged") {
+        stale(serverID, sentRevision, fault);
+        return;
+      }
+      if (fault === "keyStep") {
+        await requireStep();
+        return;
+      }
+      mode = "failed";
+      message = fault;
+      await tick();
+      button?.focus();
+    } finally {
+      if (at === revision) {
+        active = undefined;
+        pinBusy = false;
+        typed = "";
+      }
+    }
+  }
 </script>
-<Card title={tr('keyTitle')} busy={mode==='pending'}>
+<Card title={tr('keyTitle')} busy={mode==='pending'||pinBusy}>
 <p>{tr('keyIntro')}</p>
 <dl class="identity-facts catalog-endpoint"><div><dt>{tr('keyTarget')}</dt><dd>{item.name}</dd></div><div><dt>{tr('invHost')}</dt><dd><code>{item.host}</code></dd></div><div><dt>{tr('invPort')}</dt><dd>{item.port}</dd></div></dl>
-<p>{tr('keyPolicy')}</p>
-{#if !shown}<p role="alert">{tr('keyStale')}</p><button type="button" class="secondary" onclick={()=>void refresh()}>{tr('keyRefreshCard')}</button>{:else}
-<button type="button" bind:this={button} aria-disabled={mode==='pending'} aria-busy={mode==='pending'} onclick={()=>void inspect()}>{tr('keyRequest')}</button>
+<p>{tr('keyPolicy')}</p>{#if saved?.fingerprint&&(location.protocol!=='https:'||!window.isSecureContext)}<p>{tr('accessTLS')}</p>{/if}
+<div class="catalog-source-note"><h3>{tr('pinTitle')}</h3>{#if saved?.fingerprint}<dl class="identity-facts"><div><dt>{tr('keyType')}</dt><dd><code>{saved.key_type}</code></dd></div><div><dt>{tr('keyFingerprint')}</dt><dd><code>{saved.fingerprint}</code></dd></div><div><dt>{tr('pinAt')}</dt><dd><time datetime={saved.pinned_at}>{saved.pinned_at}</time></dd></div></dl>{:else}<p>{tr(saved?'pinNone':'pinUnknown')}</p>{/if}</div>
+{#if !shown}<p role="alert">{tr(staleReason)}</p><button type="button" class="secondary" onclick={()=>void refresh()}>{tr('keyRefreshCard')}</button>{:else}
+<button type="button" bind:this={button} aria-disabled={mode==='pending'||pinBusy} aria-busy={mode==='pending'||pinBusy} onclick={()=>void inspect()}>{tr('keyRequest')}</button>
 {#if mode==='pending'}<p role="status">{tr('keyBusy')}</p>
 {:else if mode==='step'}<p class="catalog-source-note" tabindex="-1" bind:this={guide}>{tr(me.user.auth_source==='oidc'?'keyStepOidc':'keyStep')}</p>{#if message}<p role="alert">{tr(message)}</p>{/if}<ConfirmStep {me} boundedErrors onconfirmed={confirmed}/>
 {:else if mode==='failed'&&message}<p role="alert">{tr(message)}</p>
-{:else if mode==='observed'&&observed}<div class="catalog-observation"><p role="status">{tr('keySuccess')}</p><dl class="identity-facts"><div><dt>{tr('keyType')}</dt><dd><code>{observed.key_type}</code></dd></div><div><dt>{tr('keyFingerprint')}</dt><dd><code>{observed.fingerprint}</code></dd></div></dl><p>{tr('keyTrust')}</p></div>
+{:else if mode==='observed'&&observed}<div class="catalog-observation">{#if mismatch}<p role="alert">{tr('pinMismatch')}</p>{:else}<p role="status">{tr(saved?.fingerprint?'pinMatch':'keySuccess')}</p>{/if}<dl class="identity-facts"><div><dt>{tr('keyType')}</dt><dd><code>{observed.key_type}</code></dd></div><div><dt>{tr('keyFingerprint')}</dt><dd><code>{observed.fingerprint}</code></dd></div></dl><p>{tr('keyTrust')}</p>
+{#if canPin&&saved}<button type="button" class="secondary" onclick={openPin}>{tr(pinLabel)}</button>
+<Modal open={pinOpen} title={tr(pinLabel)} busy={pinBusy} closeLabel={tr('cancel')} onclose={closePin}>{#if pinOpen}
+<p>{tr('pinIndependent')}</p><p>{tr('pinChangeHint')}</p>
+<dl class="identity-facts"><div><dt>{tr('pinPrevious')}</dt><dd>{#if saved.fingerprint}<code>{saved.fingerprint}</code><br/><code>{saved.key_type}</code>{:else}{tr('pinNone')}{/if}</dd></div><div><dt>{tr('pinProposed')}</dt><dd><code>{observed.fingerprint}</code><br/><code>{observed.key_type}</code></dd></div></dl>
+<FormField label={tr('pinExpected')}>{#snippet children(id,hint,bad)}<Input {id} value={typed} onchange={x=>typed=x} disabled={pinBusy} invalid={bad} describedBy={hint} maxlength={128} autocomplete="off"/>{/snippet}</FormField>
+<button type="button" disabled={!pendingPin||pinBusy} aria-busy={pinBusy} onclick={()=>void acceptPin()}>{tr('pinConfirm')}</button>
+{/if}</Modal>{/if}</div>
 {:else if message}<p role="status">{tr(message)}</p>{/if}{/if}</Card>

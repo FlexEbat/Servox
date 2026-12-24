@@ -29,9 +29,10 @@ type HostKey struct {
 // Inspector has an immutable exact endpoint allowlist, no DNS lookup, and no
 // credentials or SSH session methods. Only one owner-requested proof at a time.
 type Inspector struct {
-	targets map[netip.AddrPort]bool
-	mu      sync.Mutex
-	next    time.Time
+	targets        map[netip.AddrPort]bool
+	mu             sync.Mutex
+	next           time.Time
+	accessFailures map[netip.AddrPort]accessWindow
 }
 
 func NewInspector(targets []netip.AddrPort) *Inspector {

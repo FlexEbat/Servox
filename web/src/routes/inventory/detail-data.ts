@@ -1,6 +1,6 @@
 import { APIError } from "../../lib/api";
 import type { TextKey } from "../../i18n/ru";
-import type { Server } from "./model";
+import { storedStatus, type Server } from "./model";
 export interface RecordedFacts {
   os_id: string;
   os_version: string;
@@ -75,12 +75,18 @@ export function detailCard(v: Server, previous?: RecordedFacts): Server {
     country: v.country,
     description: v.description,
     tags: v.tags,
-    status: v.status === "offline" ? "offline" : "unknown",
+    status: storedStatus(v.status, v.inventory_only === true),
     maintenance_until: v.maintenance_until,
     inventory_only: v.inventory_only === true,
     // A detail refresh is authoritative. Never reuse a previous revision on a narrow mutation response.
     endpoint_revision:
       v.inventory_only === true ? endpointRevision(v.endpoint_revision) : "",
+    ...(v.inventory_only === true && storedHostKey(v.host_key)
+      ? { host_key: storedHostKey(v.host_key) }
+      : {}),
+    ...(recordedTopology(v.jump_topology)
+      ? { jump_topology: recordedTopology(v.jump_topology) }
+      : {}),
     recorded_facts: recordedFacts(
       v.recorded_facts === undefined ? previous : v.recorded_facts,
     ),
@@ -117,6 +123,86 @@ export function keyObservation(input: unknown): Observation | null {
     return null;
   return { key_type, fingerprint };
 }
+export type StoredHostKey = Observation & { pinned_at: string };
+export function storedHostKey(input: unknown): StoredHostKey | undefined {
+  const s = object(input);
+  if (s.fingerprint === "" && s.key_type === "" && s.pinned_at === "")
+    return { fingerprint: "", key_type: "", pinned_at: "" };
+  const key = keyObservation(s),
+    pinned_at = recordedInstant(s.pinned_at);
+  return key && pinned_at ? { ...key, pinned_at } : undefined;
+}
+export function pinProposal(
+  revision: unknown,
+  old: unknown,
+  proof: unknown,
+  typed: string,
+) {
+  const endpoint_revision = endpointRevision(revision),
+    previous = storedHostKey(old),
+    observed = keyObservation(proof);
+  if (
+    !endpoint_revision ||
+    !previous ||
+    !observed ||
+    typed !== observed.fingerprint ||
+    (previous.fingerprint === observed.fingerprint &&
+      previous.key_type === observed.key_type)
+  )
+    return null;
+  return {
+    endpoint_revision,
+    ...observed,
+    previous_fingerprint: previous.fingerprint,
+    previous_key_type: previous.key_type,
+  };
+}
+export const topologyStates = [
+  "direct",
+  "recorded_valid",
+  "jump_invalid",
+  "jump_unreachable",
+  "jump_disabled",
+] as const;
+export type TopologyState = (typeof topologyStates)[number];
+export type RecordedTopology = {
+  jump_server_id: string | null;
+  topology_state: TopologyState;
+  dependent_count: number;
+};
+const topologyLabels: Record<TopologyState, TextKey> = {
+  direct: "topologyDirect",
+  recorded_valid: "topologyValid",
+  jump_invalid: "topologyInvalid",
+  jump_unreachable: "topologyUnavailable",
+  jump_disabled: "topologyDisabled",
+};
+export function topologyLabel(state: TopologyState): TextKey {
+  return topologyLabels[state];
+}
+export function recordedTopology(value: unknown): RecordedTopology | undefined {
+  const x = object(value),
+    id = x.jump_server_id,
+    count = x.dependent_count,
+    state = x.topology_state;
+  if (
+    (id !== null &&
+      (typeof id !== "string" ||
+        !/^[1-9][0-9]{0,18}$/.test(id) ||
+        /[\r\n]/.test(id))) ||
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count < 0 ||
+    typeof state !== "string" ||
+    !topologyStates.some((v) => v === state)
+  )
+    return undefined;
+  return {
+    jump_server_id: id,
+    dependent_count: count,
+    topology_state: state as TopologyState,
+  };
+}
 const faults: ReadonlyMap<string, TextKey> = new Map([
   ["400:invalid_json", "keyInvalid"],
   ["400:server_id_invalid", "keyInvalid"],
@@ -126,8 +212,10 @@ const faults: ReadonlyMap<string, TextKey> = new Map([
   ["403:outbound_denied", "keyPolicyDenied"],
   ["404:not_found", "keyMissing"],
   ["409:conflict_state", "keyStale"],
+  ["409:host_key_mismatch", "pinProofChanged"],
   ["429:rate_limited", "keyLimit"],
   ["502:hostkey_check_failed", "error.hostkey_check_failed"],
+  ["502:unreachable", "keyUnreachable"],
 ]);
 export function inspectionFault(e: unknown): TextKey {
   return e instanceof APIError

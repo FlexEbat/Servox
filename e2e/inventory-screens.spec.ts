@@ -133,7 +133,15 @@ async function fixture(
       const id = p.split("/")[2],
         i = state.rows.findIndex((x) => x.id === id);
       if (i < 0) return error("not_found", 404);
-      if (m === "GET") return json(state.rows[i]);
+      if (m === "GET")
+        return json({
+          ...state.rows[i],
+          host_key: state.rows[i].host_key ?? {
+            fingerprint: "",
+            key_type: "",
+            pinned_at: "",
+          },
+        });
       if (m === "PATCH") {
         Object.assign(state.rows[i], b);
         return json(state.rows[i]);
@@ -242,7 +250,9 @@ test("Administrator creates and edits catalog metadata; section removal preserve
   let dlg = page.getByRole("dialog", { name: "Добавить карточку" });
   await dlg.getByLabel("Название карточки").fill("Лабораторный архив");
   await dlg.getByLabel("Адрес узла").fill("https://lab.invalid");
-  await dlg.getByRole("button", { name: "Создать карточку" }).click();
+  await dlg
+    .getByRole("button", { name: "Проверить данные", exact: true })
+    .click();
   await expect(dlg.getByLabel("Адрес узла")).toBeFocused();
   expect(s.writes).toEqual([]);
   await dlg.getByLabel("Адрес узла").fill("[2001:db8::4]");
@@ -250,6 +260,10 @@ test("Administrator creates and edits catalog metadata; section removal preserve
   await dlg.getByLabel("Секция", { exact: true }).selectOption("3");
   await dlg.getByLabel("Страна").selectOption("NL");
   await dlg.getByLabel("Теги", { exact: true }).fill("lab, core");
+  await dlg
+    .getByRole("button", { name: "Проверить данные", exact: true })
+    .click();
+  expect(s.writes).toEqual([]);
   await dlg.getByRole("button", { name: "Создать карточку" }).click();
   await expect(dlg).toBeHidden();
   await expect(button(page, "Добавить карточку")).toBeFocused();
@@ -737,4 +751,70 @@ test("BUG-39: maintenance deadline cannot be replaced while its request is pendi
   await expect(input).toHaveValue("");
   expect(s.rows[0].maintenance_until).toBe(s.writes[0].b.until);
   expect(s.external).toBe(0);
+});
+
+test("A pinned catalog endpoint is read-only while local metadata remains editable", async ({
+  page,
+}) => {
+  const f = await fixture(page, { fresh: true });
+  f.rows[0].host_key = {
+    fingerprint: "SHA256:" + "A".repeat(43),
+    key_type: "ssh-ed25519",
+    pinned_at: "2026-01-01T00:00:00Z",
+  };
+  await page.goto(origin() + "/servers/41");
+  await button(page, "Изменить карточку").click();
+  const modal = page.getByRole("dialog", {
+    name: "Изменить карточку",
+    exact: true,
+  });
+  await expect(modal.getByLabel("Адрес узла")).toBeDisabled();
+  await expect(modal.getByLabel("Порт", { exact: true })).toBeDisabled();
+  await modal.getByLabel("Название карточки").fill("Локальная метка");
+  await modal
+    .getByRole("button", { name: "Сохранить изменения", exact: true })
+    .click();
+  await expect(modal).toBeHidden();
+  expect(f.writes).toEqual([
+    { p: "/servers/41", m: "PATCH", b: { name: "Локальная метка" } },
+  ]);
+  expect(f.external).toBe(0);
+});
+
+test("The direct card wizard is admin-only and reviews local metadata before creating", async ({
+  page,
+}) => {
+  const f = await fixture(page, { fresh: true });
+  await page.goto(origin() + "/servers/new");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Новая карточка сервера" }),
+  ).toBeVisible();
+  await page.getByLabel("Название карточки").fill("Мастер");
+  await page.getByLabel("Адрес узла").fill("sample.example.invalid");
+  await button(page, "Проверить данные").click();
+  await expect(
+    page.getByText("sample.example.invalid", { exact: true }),
+  ).toBeVisible();
+  expect(f.writes).toEqual([]);
+  await button(page, "Вернуться к данным").click();
+  await expect(page.getByLabel("Адрес узла")).toHaveValue(
+    "sample.example.invalid",
+  );
+  await button(page, "Проверить данные").click();
+  await button(page, "Создать карточку").click();
+  await expect(
+    page.getByText("Карточка создана.", { exact: false }),
+  ).toBeVisible();
+  expect(f.writes).toHaveLength(1);
+  expect(f.writes[0].p).toBe("/servers");
+  expect(f.external).toBe(0);
+  await page.unrouteAll();
+  const r = await fixture(page, { role: "viewer" });
+  await page.goto(origin() + "/servers/new");
+  await expect(page.getByLabel("Адрес узла")).toHaveCount(0);
+  await expect(
+    page.getByText("Доступ запрещён", { exact: false }),
+  ).toBeVisible();
+  expect(r.writes).toEqual([]);
+  expect(r.external).toBe(0);
 });

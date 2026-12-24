@@ -44,6 +44,8 @@ func MapError(e error) *Fault {
 		return &Fault{Status: 400, Code: "group_id_invalid", Field: "group_id"}
 	case errors.Is(e, store.ErrInventoryConflict):
 		return deny(409, "conflict_state")
+	case errors.Is(e, store.ErrInventoryJumpInUse):
+		return deny(409, "jump_in_use")
 	case errors.Is(e, store.ErrInventoryBusy):
 		return deny(409, "server_busy")
 	case errors.Is(e, store.ErrInventoryConfirmation):
@@ -60,6 +62,7 @@ func MapError(e error) *Fault {
 type Service struct {
 	guard       outbound
 	hostKeys    hostKeyInspector
+	hostNames   hostNamePolicy
 	redirectURI string
 	db          *store.Store
 	key         secrets.Secret

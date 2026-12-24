@@ -8,6 +8,7 @@
     blankFilters,
     countryChoices,
     statusText,
+    recordedStatuses,
     type Filters,
     type Group,
   } from "./model";
@@ -45,8 +46,10 @@
   ];
   const statuses = [
     { value: "", label: tr("invAllStatuses") },
-    { value: "unknown", label: statusText("unknown") },
-    { value: "offline", label: statusText("offline") },
+    ...recordedStatuses.map((value) => ({
+      value,
+      label: statusText(value, true),
+    })),
   ];
   function clear() {
     draft = blankFilters();

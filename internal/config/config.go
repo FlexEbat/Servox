@@ -20,6 +20,7 @@ type Config struct {
 	BehindProxy, AllowInsecureHTTP                         bool
 	TrustedProxies                                         []netip.Prefix
 	HostKeyTargets                                         []netip.AddrPort
+	HostKeyNames                                           map[string]netip.AddrPort
 	MaxBodyBytes                                           int64
 	JobsMaxParallel                                        int
 	LogLevel                                               slog.Level
@@ -112,6 +113,13 @@ func Load(get func(string) string) (Config, error) {
 			}
 			seen[valid] = true
 			c.HostKeyTargets = append(c.HostKeyTargets, valid)
+		}
+	}
+	if v := get("SERVOX_HOSTKEY_NAMES"); v != "" {
+		var e error
+		c.HostKeyNames, e = hostKeyNames(v, c.HostKeyTargets)
+		if e != nil {
+			return fail("SERVOX_HOSTKEY_NAMES", "expected unique canonical DNS name:port=allowed IP:port")
 		}
 	}
 	if v := get("SERVOX_TRUSTED_PROXIES"); v != "" {

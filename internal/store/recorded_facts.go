@@ -15,15 +15,17 @@ type RecordedFacts struct {
 }
 type InventoryDetail struct {
 	InventoryServer
-	RecordedFacts    RecordedFacts `json:"recorded_facts"`
-	EndpointRevision string        `json:"endpoint_revision"`
+	RecordedFacts    RecordedFacts         `json:"recorded_facts"`
+	EndpointRevision string                `json:"endpoint_revision"`
+	HostKey          HostKeyPin            `json:"host_key"`
+	JumpTopology     InventoryJumpTopology `json:"jump_topology"`
 }
 
 // endpointRevision binds an inspection to the exact committed record snapshot.
 // Quote string fields before concatenation so an embedded separator cannot
 // collide with another field. The digest is an opaque precondition, not a credential.
-func endpointRevision(id int64, name, host string, port int, created, updated string) string {
-	content := strings.Join([]string{strconv.FormatInt(id, 10), strconv.Quote(name), strconv.Quote(host), strconv.Itoa(port), strconv.Quote(created), strconv.Quote(updated)}, "\n")
+func endpointRevision(id int64, name, host string, port int, created, updated string, pin HostKeyPin) string {
+	content := strings.Join([]string{strconv.FormatInt(id, 10), strconv.Quote(name), strconv.Quote(host), strconv.Itoa(port), strconv.Quote(created), strconv.Quote(updated), strconv.Quote(pin.Fingerprint), strconv.Quote(pin.KeyType), strconv.Quote(pin.PinnedAt)}, "\n")
 	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:])
 }
@@ -32,4 +34,12 @@ type HostKeyTarget struct {
 	Host     string
 	Port     int
 	Revision string
+	Pin      HostKeyPin
+}
+
+// HostKeyPin contains public identity metadata only, never a private credential.
+type HostKeyPin struct {
+	Fingerprint string `json:"fingerprint"`
+	KeyType     string `json:"key_type"`
+	PinnedAt    string `json:"pinned_at"`
 }
