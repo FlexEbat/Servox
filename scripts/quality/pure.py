@@ -46,7 +46,7 @@ def stage(dst):
     for rel in ("tech.md", "tech.ru.md"):
         if (ROOT / rel).is_file():
             items.append(ROOT / rel)
-    for mod in {*MODULES, "internal/config", "internal/testutil", "internal/store", "internal/auth", "internal/netguard", "internal/netguard/inprocess", "internal/store/testdb"}:
+    for mod in {*MODULES, "internal/config", "internal/testutil", "internal/store", "internal/auth", "internal/sshx", "internal/netguard", "internal/netguard/inprocess", "internal/store/testdb"}:
         items.extend((ROOT / mod).glob("*.go"))
     items.extend((ROOT / "internal/store/migrations").glob("*.sql"))
     for src in items:

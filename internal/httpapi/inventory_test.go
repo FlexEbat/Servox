@@ -148,10 +148,24 @@ func TestS4_1CatalogHTTPRolesAuditAndLiteralSearch(t *testing.T) {
 	for _, p := range []string{"servers/1/check", "servers/1/bootstrap", "servers/1/rotate-key", "servers/1/hostkey/accept"} {
 		call("POST", p, "{}", "owner", 404)
 	}
+	// The catalog now supports one explicitly requested, allowlisted host-key
+	// inspection. Default-deny must preserve the original offline safety.
+	selected := selectedHostKeyCard(t, f, 1)
+	t.Run("BUG-46: the new route does not permit a default-policy connection", func(t *testing.T) {
+		r := f.call("POST", "servers/hostkey-scan", selected, "owner")
+		if r.Code != 403 || !strings.Contains(r.Body.String(), "outbound_denied") {
+			t.Fatal("default policy allowed a key inspection")
+		}
+		r = f.call("POST", "servers/hostkey-scan", `{"host":"127.0.0.1","port":22}`, "owner")
+		if r.Code != 400 {
+			t.Fatal("arbitrary address input was accepted")
+		}
+	})
 	call("DELETE", "servers/1", `{"mode":"forget","confirm_name":"renamed"}`, "owner", 400)
 	call("DELETE", "servers/1", `{"mode":"forget","confirm_name":"Renamed"}`, "owner", 204)
 	call("GET", "servers/1", "", "owner", 404)
-	call("POST", "servers/hostkey-scan", "{}", "owner", 405)
+	call("POST", "servers/hostkey-scan", "{}", "owner", 400)
+	call("POST", "servers/hostkey-scan", selected, "owner", 404)
 	parsed, n, e := f.db.ListAudit(t.Context(), audit.Filter{Server: 1}, store.Page{Limit: 100})
 	if e != nil || n < 3 {
 		t.Fatal("no server-targeted audit", n, e)

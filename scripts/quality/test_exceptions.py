@@ -5,9 +5,23 @@ import unittest
 import tempfile
 
 from exceptions import MARK, ROOT, audit_go, audit_js, go_lines, marked, require
+from pure import stage
 
 
 class BUG13CoverageExceptions(unittest.TestCase):
+    def test_staged_pure_measurements_include_host_inspection_dependency(self):
+        """BUG-47: The private pure-measurement copy includes the new Go dependency."""
+        with tempfile.TemporaryDirectory() as work:
+            snapshot = Path(work)
+            stage(snapshot)
+            for name in ("hostkey.go", "hostkey_test.go"):
+                relative = Path("internal/sshx") / name
+                with self.subTest("BUG-47: exact public Go source", file=name):
+                    self.assertEqual((snapshot / relative).read_bytes(),
+                                     (ROOT / relative).read_bytes())
+            self.assertFalse((snapshot / ".dev-data").exists())
+            self.assertFalse((snapshot / "bin").exists())
+
     def test_one_reason_is_not_a_file_or_block_exemption(self):
         """BUG-13: A reason cannot exempt a whole block or file."""
         text = f"return a // {MARK} A fresh embedded file cannot fail here.\nreturn b\n"
