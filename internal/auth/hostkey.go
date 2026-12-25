@@ -23,6 +23,12 @@ type hostKeyInspector interface {
 func (s *Service) ConfigureHostKeys(targets []netip.AddrPort, facts ...netip.AddrPort) {
 	s.hostKeys = sshx.NewInspector(targets, facts...)
 }
+
+// ConfigureHostKeyCapabilities is called only at startup. Service proof has
+// its own exact allowlist and fixed dedicated account.
+func (s *Service) ConfigureHostKeyCapabilities(targets, facts, proof []netip.AddrPort, user string) {
+	s.hostKeys = sshx.NewInspectorWithServiceProof(targets, facts, proof, user)
+}
 func (s *Service) inspectionTarget(t *store.AuthTx, id int64, revision string, expected *inspectionEndpoint) (inspectionEndpoint, bool, error) {
 	target, _, known, e := s.inspectionTargetRecord(t, id, revision, expected)
 	return target, known, e

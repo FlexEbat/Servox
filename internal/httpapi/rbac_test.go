@@ -112,6 +112,7 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 		{"GET", "servers/999/service-key", admin, 403},
 		{"POST", "servers/999/service-key", admin, 403},
 		{"DELETE", "servers/999/service-key", admin, 403},
+		{"POST", "servers/999/service-key/verify", admin, 403},
 	}
 	t.Run("BUG-40: every registered route has one explicit permission case", func(t *testing.T) {
 		seen := make(map[string]bool, len(cases))
@@ -150,7 +151,7 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 					}
 				}
 				origin, cookie := "http://example.test", "servox_session="
-				if c.path == "servers/999/verify-access" || c.path == "servers/999/facts/inspect" || c.path == "servers/999/service-key" {
+				if c.path == "servers/999/verify-access" || c.path == "servers/999/facts/inspect" || c.path == "servers/999/service-key" || c.path == "servers/999/service-key/verify" {
 					origin, cookie = "https://example.test", "__Host-servox_session="
 				}
 				r := httptest.NewRequest(c.method, origin+"/api/v1/"+c.path, strings.NewReader("{}"))

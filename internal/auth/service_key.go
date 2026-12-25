@@ -20,6 +20,9 @@ func (s *Service) serviceKey(t *store.AuthTx, a access, op string, in Input) (Re
 	}
 	if op == "servers.service-key.get" {
 		v, e := t.ServiceKeyDraft(id)
+		if e == nil {
+			v, e = s.serviceKeyProofView(t, id, v)
+		}
 		out.Data = v
 		return out, e
 	}
@@ -48,6 +51,9 @@ func (s *Service) serviceKey(t *store.AuthTx, a access, op string, in Input) (Re
 			return out, validation("fingerprint_invalid", "expected_fingerprint")
 		}
 		v, e = t.DiscardServiceKeyDraft(id, revision, name, fp, a.now)
+	}
+	if e == nil {
+		v, e = s.serviceKeyProofView(t, id, v)
 	}
 	out.Data = v
 	out.inventoryTarget = id

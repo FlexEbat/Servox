@@ -78,7 +78,7 @@ func TestInventoryServiceKeyHTTPRoleTLSAndProjection(t *testing.T) {
 	r := f.call("POST", path, issue, "owner")
 	var draft store.ServiceKeyDraft
 	var shape map[string]any
-	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &draft) != nil || json.Unmarshal(r.Body.Bytes(), &shape) != nil || len(shape) != 5 || draft.State != "local_only" || !strings.HasPrefix(draft.PublicKey, "ssh-ed25519 ") || draft.EndpointRevision == detail.EndpointRevision {
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &draft) != nil || json.Unmarshal(r.Body.Bytes(), &shape) != nil || len(shape) != 7 || draft.ProofAvailable || draft.LastProof != nil || draft.State != "local_only" || !strings.HasPrefix(draft.PublicKey, "ssh-ed25519 ") || draft.EndpointRevision == detail.EndpointRevision {
 		t.Fatal("wrong issue DTO")
 	}
 	if r = f.call("POST", path, issue, "owner"); r.Code != 409 {

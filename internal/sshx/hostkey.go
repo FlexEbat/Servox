@@ -30,11 +30,13 @@ type HostKey struct {
 // Inspector has an immutable exact endpoint allowlist, no DNS lookup, and no
 // retained credentials or general-purpose session API. One owner-requested operation at a time.
 type Inspector struct {
-	targets        map[netip.AddrPort]bool
-	factsTargets   map[netip.AddrPort]bool
-	mu             sync.Mutex
-	next           time.Time
-	accessFailures map[netip.AddrPort]accessWindow
+	targets             map[netip.AddrPort]bool
+	factsTargets        map[netip.AddrPort]bool
+	serviceProofTargets map[netip.AddrPort]bool
+	serviceProofUser    string
+	mu                  sync.Mutex
+	next                time.Time
+	accessFailures      map[netip.AddrPort]accessWindow
 }
 
 func NewInspector(targets []netip.AddrPort, facts ...netip.AddrPort) *Inspector {
@@ -49,6 +51,27 @@ func NewInspector(targets []netip.AddrPort, facts ...netip.AddrPort) *Inspector 
 	}
 	return i
 }
+
+// NewInspectorWithServiceProof constructs the additional independent opt-in
+// without changing the existing inspection or facts policies.
+func NewInspectorWithServiceProof(targets, facts, proof []netip.AddrPort, user string) *Inspector {
+	i := NewInspector(targets, facts...)
+	i.serviceProofTargets = make(map[netip.AddrPort]bool, len(proof))
+	if validate.ServiceProofUser(user) {
+		i.serviceProofUser = user
+		for _, target := range proof {
+			if i.Allowed(target) {
+				i.serviceProofTargets[target] = true
+			}
+		}
+	}
+	return i
+}
+func (i *Inspector) ServiceProofAllowed(target netip.AddrPort) bool {
+	return i.Allowed(target) && i.serviceProofUser != "" && i.serviceProofTargets[target]
+}
+func (i *Inspector) ServiceProofAccount() string { return i.serviceProofUser }
+
 func (i *Inspector) FactsAllowed(target netip.AddrPort) bool {
 	return i.Allowed(target) && i.factsTargets[target]
 }

@@ -12,7 +12,7 @@
   import KeyInspection from "./KeyInspection.svelte";
   import VerifyAccess from "./VerifyAccess.svelte";
   import ServiceKey from "./ServiceKey.svelte";
-  import type { ServiceAction } from "./service-key-data";
+  import type { ServiceDraftAction, ServiceDraft } from "./service-key-data";
   import RecordedTopology from "./RecordedTopology.svelte";
   import type { TextKey } from "../../i18n/ru";
   import {
@@ -52,7 +52,8 @@
     detailRegion = $state<HTMLElement>();
   let staleReason = $state<"keyStale" | "pinProofChanged">("keyStale");
   let accessIssue = $state<TextKey | null>(null);
-  let serviceNotice = $state<TextKey | null>(null);
+  let serviceNotice = $state<TextKey | null>(null),
+    serviceInitial = $state<ServiceDraft | null>(null);
   let statusRefreshFailed = $state(false);
   let factsNotice = $state(false),
     factsIssue = $state(false);
@@ -116,7 +117,10 @@
     step = false;
     failure = "";
     activeTab = next;
-    if (next !== "service") serviceNotice = null;
+    if (next !== "service") {
+      serviceNotice = null;
+      serviceInitial = null;
+    }
     if (next !== "facts") factsNotice = false;
   }
   function snapshot(v: Server) {
@@ -125,6 +129,7 @@
     // reconstructs a timed observation or a previous trust snapshot.
     ++gen;
     factsNotice = false;
+    serviceInitial = null;
     item = detailCard(v, item?.recorded_facts, item?.recorded_facts_at);
     phase = "ready";
   }
@@ -133,6 +138,7 @@
     phase = "loading";
     statusRefreshFailed = false;
     factsNotice = false;
+    serviceInitial = null;
     try {
       const v = await api<Server>("/servers/" + id);
       if (rev !== gen) return;
@@ -180,6 +186,7 @@
       )
         return;
       if (!v || v.id !== serverID) throw Error();
+      serviceInitial = null;
       item = detailCard(v);
     } catch {
       if (
@@ -254,13 +261,31 @@
     factsIssue = false;
     invalidateAccess(serverID, shown, reason);
   }
-  async function serviceChanged(action: ServiceAction) {
+  async function serviceChanged(action: ServiceDraftAction) {
     activeTab = "service";
     serviceNotice = action === "issue" ? "serviceCreated" : "serviceDiscarded";
     await refreshCard();
   }
+  function serviceProofCompleted(
+    serverID: string,
+    shown: string,
+    card: Server,
+    value: ServiceDraft,
+  ) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown ||
+      activeTab !== "service"
+    )
+      return;
+    snapshot(card);
+    serviceNotice = null;
+    serviceInitial = value;
+    void focusCard();
+  }
   function invalidateService(serverID: string, shown: string, reason: TextKey) {
     serviceNotice = null;
+    serviceInitial = null;
     invalidateAccess(serverID, shown, reason);
   }
   async function loadGroups() {
@@ -392,7 +417,7 @@
           {#if operator}<Maintenance item={card} changed={snapshot} onbusy={v=>maintenancePending=v}/>{/if}</div>
       {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard} {staleReason}/>{/key}
       {:else if section==='access'&&mayVerify}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<VerifyAccess item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateAccess} observed={refreshObservation}/>{/key}
-      {:else if section==='service'&&mayService}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<ServiceKey item={card} {me} {fresh} notice={serviceNotice} invalidate={()=>fresh=''} renew={refreshIdentity} refresh={refreshCard} changed={serviceChanged} stale={invalidateService}/>{/key}
+      {:else if section==='service'&&mayService}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint+':'+card.host_key?.key_type+':'+card.host_key?.pinned_at+':'+card.status}<ServiceKey item={card} {me} {fresh} notice={serviceNotice} initialDraft={serviceInitial} invalidate={()=>fresh=''} renew={refreshIdentity} refresh={refreshCard} changed={serviceChanged} proofCompleted={serviceProofCompleted} stale={invalidateService}/>{/key}
       {/if}
     {/snippet}
   </Tabs></div>

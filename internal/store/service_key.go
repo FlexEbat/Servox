@@ -21,11 +21,13 @@ const serviceKeyPrefix = "ssh-ed25519 "
 const ed25519WirePrefix = "\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 
 type ServiceKeyDraft struct {
-	State            string `json:"state"`
-	PublicKey        string `json:"public_key"`
-	Fingerprint      string `json:"fingerprint"`
-	CreatedAt        string `json:"created_at"`
-	EndpointRevision string `json:"endpoint_revision"`
+	State            string                   `json:"state"`
+	PublicKey        string                   `json:"public_key"`
+	Fingerprint      string                   `json:"fingerprint"`
+	CreatedAt        string                   `json:"created_at"`
+	EndpointRevision string                   `json:"endpoint_revision"`
+	ProofAvailable   bool                     `json:"proof_available"`
+	LastProof        *ServiceProofObservation `json:"last_proof"`
 }
 
 func serviceKeyMarker(id int64) string { return "inventory.key." + strconv.FormatInt(id, 10) }
@@ -88,7 +90,7 @@ func (t *AuthTx) serviceKeyProjection(id int64, row HostKeyTarget) (ServiceKeyDr
 }
 
 // ServiceKeyDraft returns only the public projection of a recognized local
-// draft. The private seed is never decoded or used by an SSH operation.
+// draft. This public projection never decodes the private seed.
 func (t *AuthTx) ServiceKeyDraft(id int64) (ServiceKeyDraft, error) {
 	row, e := t.InventoryHostKeyTarget(id)
 	if e != nil {
@@ -176,7 +178,7 @@ func (t *AuthTx) DiscardServiceKeyDraft(id int64, revision, name, fingerprint st
 	if e = t.exec("DELETE FROM server_credential WHERE server_id=?", id); e != nil {
 		return ServiceKeyDraft{}, e
 	}
-	if e = t.exec("DELETE FROM meta WHERE key=?", serviceKeyMarker(id)); e != nil {
+	if e = t.exec("DELETE FROM meta WHERE key IN (?,?)", serviceKeyMarker(id), serviceProofMarker(id)); e != nil {
 		return ServiceKeyDraft{}, e
 	}
 	if e = t.exec("UPDATE server SET updated_at=? WHERE id=?", updated, id); e != nil {

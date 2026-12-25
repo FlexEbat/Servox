@@ -28,6 +28,7 @@ var inventoryRoutes = []route{
 	{"GET", "servers/{id}/service-key", "servers.service-key.get", "", ""},
 	{"POST", "servers/{id}/service-key", "servers.service-key.issue", "endpoint_revision confirm_name", "server.service_key_issue"},
 	{"DELETE", "servers/{id}/service-key", "servers.service-key.discard", "endpoint_revision confirm_name expected_fingerprint", "server.service_key_discard"},
+	{"POST", "servers/{id}/service-key/verify", "servers.service-key.verify", "endpoint_revision confirm_name expected_fingerprint", "server.service_key_verify"},
 	{"POST", "servers/{id}/verify-access", "servers.access.verify", "endpoint_revision username method password private_key passphrase", "server.access_verify"},
 	{"POST", "servers/{id}/facts/inspect", "servers.facts.inspect", "endpoint_revision username method password private_key passphrase", "server.facts_inspect"},
 }
@@ -140,6 +141,7 @@ func readMaintenanceTargets(raw json.RawMessage) ([]store.MaintenanceTarget, err
 
 const maxBulkMaintenanceBody = 4096
 const maxAccessBody = 32 * 1024
+const maxServiceProofBody = 2048
 
 func credentialOperation(op string) bool {
 	return op == "servers.access.verify" || op == "servers.facts.inspect"

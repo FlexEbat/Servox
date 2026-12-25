@@ -68,7 +68,7 @@ func (t *AuthTx) AcceptHostKeyPin(id int64, revision string, old, next HostKeyPi
 			return e
 		}
 	}
-	if e = t.exec("DELETE FROM meta WHERE key=?", factsMarker(id)); e != nil {
+	if e = t.exec("DELETE FROM meta WHERE key IN (?,?)", factsMarker(id), serviceProofMarker(id)); e != nil {
 		return e
 	}
 	if e = t.exec("UPDATE server SET host_key_fingerprint=?,host_key_type=?,host_key_pinned_at=?,status='unknown',last_error='',updated_at=? WHERE id=?", next.Fingerprint, next.KeyType, stamp(now), updated, id); e != nil {

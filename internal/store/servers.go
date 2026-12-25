@@ -334,7 +334,7 @@ func (t *AuthTx) ForgetInventoryServer(id int64, confirmed string) error {
 	if busy {
 		return ErrInventoryBusy
 	}
-	if e = t.exec("DELETE FROM meta WHERE key IN (?,?,?,?)", "inventory.card."+strconv.FormatInt(id, 10), serviceKeyMarker(id), accessObservationMarker(id), factsMarker(id)); e != nil {
+	if e = t.exec("DELETE FROM meta WHERE key IN (?,?,?,?,?)", "inventory.card."+strconv.FormatInt(id, 10), serviceKeyMarker(id), accessObservationMarker(id), factsMarker(id), serviceProofMarker(id)); e != nil {
 		return e
 	}
 	// Completed job/terminal records retain their immutable server_name; their

@@ -172,6 +172,19 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     await expect(
       page.getByRole("tab", { name: "Локальная заготовка ключа" }),
     ).toHaveCount(0);
+    // A real loopback HTTP panel with default-empty startup policy refuses
+    // the HTTPS-only proof endpoint, without resolving the synthetic name.
+    expect(
+      (
+        await post("servers/" + id + "/service-key/verify", {
+          endpoint_revision: shown.endpoint_revision,
+          confirm_name: shown.name,
+          expected_fingerprint:
+            "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        })
+      ).status(),
+    ).toBe(403);
+
     expect(shown.recorded_facts).toEqual({
       os_id: "",
       os_version: "",

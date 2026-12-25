@@ -97,3 +97,17 @@ func TestRecordedFactsClosedObservation(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceProofDedicatedAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ok   bool
+	}{
+		{"servox", true}, {"a", true}, {"_", true}, {"a-z_9", true}, {strings.Repeat("a", 32), true},
+		{"root", false}, {"", false}, {"0", false}, {"-admin", false}, {"a b", false}, {"USER", false}, {"fixture@example", false}, {"a\n", false}, {strings.Repeat("a", 33), false},
+	} {
+		if ServiceProofUser(tc.name) != tc.ok {
+			t.Fatal("unexpected dedicated service account validation", tc.name)
+		}
+	}
+}

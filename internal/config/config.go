@@ -20,7 +20,7 @@ type Config struct {
 	DataDir, Listen, BaseURL, TLSCert, TLSKey              string
 	BehindProxy, AllowInsecureHTTP                         bool
 	TrustedProxies                                         []netip.Prefix
-	HostKeyTargets, HostFactsTargets                       []netip.AddrPort
+	HostKeyTargets, HostFactsTargets, ServiceProofTargets  []netip.AddrPort
 	HostKeyNames                                           map[string]netip.AddrPort
 	MaxBodyBytes                                           int64
 	JobsMaxParallel                                        int
@@ -128,6 +128,23 @@ func Load(get func(string) string) (Config, error) {
 				return fail("SERVOX_FACTS_TARGETS", "expected unique subset of SERVOX_HOSTKEY_TARGETS")
 			}
 			c.HostFactsTargets = append(c.HostFactsTargets, ap)
+		}
+	}
+	if v := get("SERVOX_SERVICE_VERIFY_TARGETS"); v != "" {
+		if !validate.ServiceProofUser(c.ServiceUser) {
+			return fail("SERVOX_SERVICE_USER", "expected dedicated non-root service account")
+		}
+		entries := strings.Split(v, ",")
+		if len(entries) > 16 {
+			return fail("SERVOX_SERVICE_VERIFY_TARGETS", "at most 16 exact already allowed endpoints")
+		}
+		for _, raw := range entries {
+			entry := strings.TrimSpace(raw)
+			ap, e := netip.ParseAddrPort(entry)
+			if e != nil || ap.String() != entry || !slices.Contains(c.HostKeyTargets, ap) || slices.Contains(c.ServiceProofTargets, ap) {
+				return fail("SERVOX_SERVICE_VERIFY_TARGETS", "expected unique subset of SERVOX_HOSTKEY_TARGETS")
+			}
+			c.ServiceProofTargets = append(c.ServiceProofTargets, ap)
 		}
 	}
 	if v := get("SERVOX_HOSTKEY_NAMES"); v != "" {

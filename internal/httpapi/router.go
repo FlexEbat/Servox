@@ -208,6 +208,9 @@ func middleware(o Options, next http.Handler) http.Handler {
 		if credentialInput {
 			bodyLimit = min(bodyLimit, maxAccessBody)
 		}
+		if known && rt.op == "servers.service-key.verify" {
+			bodyLimit = min(bodyLimit, maxServiceProofBody)
+		}
 		if known && rt.op == "servers.maintenance.bulk" {
 			bodyLimit = min(bodyLimit, maxBulkMaintenanceBody)
 		}
