@@ -25,6 +25,7 @@
   import Rows from "./Rows.svelte";
   import Groups from "./Groups.svelte";
   import CardEditor from "./CardEditor.svelte";
+  import type { BulkResult } from "./bulk-maintenance";
   let { me }: { me: Me } = $props();
   let records = $state<Server[]>([]),
     groups = $state<Group[]>([]),
@@ -38,7 +39,16 @@
     failure = $state(""),
     editing = $state(false),
     created = $state<Server>(),
-    resetKey = $state(0);
+    resetKey = $state(0),
+    bulkFailure = $state(""),
+    bulkNotice = $state(""),
+    bulkRefreshButton = $state<HTMLButtonElement>();
+  let mayMaintain = $derived(
+    (me.user.role === "operator" || me.user.role === "admin") &&
+      !me.needs_enrollment &&
+      !me.user.must_change_password &&
+      (me.user.auth_source === "local" || me.user.auth_source === "oidc"),
+  );
   let ticket = 0,
     rticket = 0;
   async function load() {
@@ -67,6 +77,7 @@
         return;
       }
       phase = "ready";
+      bulkFailure = "";
     } catch (e) {
       if (rev === ticket) {
         failure = issue(e).text;
@@ -97,6 +108,24 @@
     } catch {
       if (rev === rticket) refPhase = "failed";
     }
+  }
+  async function bulkResult(result: BulkResult) {
+    bulkNotice = "";
+    if (result.kind === "success") {
+      bulkNotice = tr("bulkSaved", { count: result.count });
+      await load();
+      await tick();
+      resultsFocus?.focus();
+    } else {
+      bulkFailure = tr(result.reason);
+      await tick();
+      bulkRefreshButton?.focus();
+    }
+  }
+  async function refreshBulk() {
+    await load();
+    await tick();
+    resultsFocus?.focus();
   }
   async function jump(n: number) {
     page = n;
@@ -140,8 +169,9 @@
 <Card title={tr('invList')} busy={phase==='loading'}>
 {#if me.user.role==='admin'}<div class="identity-actions"><button disabled={refPhase!=='ready'} onclick={()=>{created=undefined;editing=true}}>{tr('invNew')}</button><a class="identity-link" href="/servers/new">{tr('invWizardOpen')}</a></div>{/if}
 {#if created}<p role="status">{tr('invCreated')} <a href={'/servers/'+created.id}>{created.name}</a></p>{/if}
+{#if bulkNotice}<p role="status">{bulkNotice}</p>{/if}{#if bulkFailure}<p role="alert">{bulkFailure}</p><button type="button" class="secondary" bind:this={bulkRefreshButton} disabled={phase==='loading'} onclick={()=>void refreshBulk()}>{tr('bulkRefresh')}</button>{/if}
 {#if phase==='loading'}<Skeleton label={tr('invLoading')}/>{:else if phase==='failed'}<p role="alert">{failure}</p><button class="secondary" onclick={()=>void load()}>{tr('invListRetry')}</button>
 {:else if !records.length}<EmptyState title={tr(Object.values(filters).some(Boolean)?'invNoResults':'invEmpty')} detail={tr(Object.values(filters).some(Boolean)?'invNoResultsHint':'invEmptyHint')}/>
-{:else}<div tabindex="-1" role="group" aria-label={tr('invCaption')} bind:this={resultsFocus}><Rows items={records} {groups}/></div>{#if total>20}<Pagination {page} pages={Math.ceil(total/20)} labels={paginationLabels()} onchange={n=>void jump(n)}/>{/if}{/if}</Card>
+{:else}<div tabindex="-1" role="group" aria-label={tr('invCaption')} bind:this={resultsFocus}><Rows items={records} {groups} {mayMaintain} bulkLocked={!!bulkFailure} locale={me.user.locale} zone={me.user.timezone} onBulkResult={bulkResult}/></div>{#if total>20}<Pagination {page} pages={Math.ceil(total/20)} labels={paginationLabels()} onchange={n=>void jump(n)}/>{/if}{/if}</Card>
 {#if me.user.role==='admin'&&refPhase==='ready'}<Groups {groups} refresh={groupUpdated}/><CardEditor open={editing} {groups} oncancel={()=>editing=false} onsave={added}/>{/if}
 </div>

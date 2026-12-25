@@ -50,6 +50,11 @@ async function fixture(
     api: [] as string[],
     unexpected: [] as string[],
     external: 0,
+    revisions: {
+      "41": "a".repeat(64),
+      "42": "b".repeat(64),
+      "43": "c".repeat(64),
+    } as Record<string, string>,
   };
   await page.route("**/*", async (route) => {
     if (new URL(route.request().url()).origin !== origin()) {
@@ -67,7 +72,11 @@ async function fixture(
     const json = async (x: unknown, status = 200) =>
       route.fulfill({ status, json: x });
     const error = (code: string, status: number, field = "") =>
-      json({ error: { code, field }, request_id: "sample" }, status);
+      route.fulfill({
+        status,
+        headers: { "X-Request-ID": "sample" },
+        json: { error: { code, field }, request_id: "sample" },
+      });
     if (p === "/setup/status") return json({ needs_setup: false });
     if (p === "/auth/me") {
       if (opts.role === "guest") return error("unauthenticated", 401);
@@ -129,6 +138,32 @@ async function fixture(
       state.rows.unshift(item);
       return json(item, 201);
     }
+    if (p === "/servers/maintenance" && m === "PUT") {
+      const targets = b.targets as {
+        server_id: string;
+        endpoint_revision: string;
+      }[];
+      const selected = targets.map((t) =>
+        state.rows.find(
+          (item) =>
+            item.id === t.server_id &&
+            item.inventory_only &&
+            state.revisions[item.id] === t.endpoint_revision,
+        ),
+      );
+      if (selected.some((x) => !x)) return error("conflict_state", 409);
+      const until =
+        b.until === null
+          ? null
+          : new Date(String(b.until)).toISOString().replace(/\.000Z$/, "Z");
+      const items = selected.map((item, i) => {
+        if (!item) throw Error();
+        item.maintenance_until = until;
+        state.revisions[item.id] = String.fromCharCode(100 + i).repeat(64);
+        return item;
+      });
+      return json({ items: [...items].reverse(), total: items.length });
+    }
     if (/^\/servers\/\d+$/.test(p)) {
       const id = p.split("/")[2],
         i = state.rows.findIndex((x) => x.id === id);
@@ -136,6 +171,9 @@ async function fixture(
       if (m === "GET")
         return json({
           ...state.rows[i],
+          endpoint_revision: state.rows[i].inventory_only
+            ? (state.revisions[id] ?? "d".repeat(64))
+            : "",
           host_key: state.rows[i].host_key ?? {
             fingerprint: "",
             key_type: "",
@@ -196,6 +234,7 @@ test("Catalog filters, pagination, page-local selection and inert address text",
   await expect(first.getByText(record.host)).toBeVisible();
   await expect(page.locator("a[href*='example.invalid']")).toHaveCount(0);
   await expect(button(page, "Добавить карточку")).toHaveCount(0);
+  await expect(button(page, "Изменить обслуживание выбранных")).toHaveCount(0);
   const all = page.getByRole("checkbox", {
     name: "Выбрать карточки на этой странице",
   });
@@ -1008,6 +1047,7 @@ test("Wizard definite duplicate-name rejection permits corrected metadata only o
         first = false;
         await r.fulfill({
           status: 409,
+          headers: { "X-Request-ID": "fixture" },
           json: {
             error: { code: "name_taken", field: "name" },
             request_id: "fixture",
@@ -1346,3 +1386,392 @@ for (const status of ["host_key_mismatch", "offline", "unknown"] as const) {
     },
   );
 }
+
+const secondLocal = {
+  ...record,
+  id: "43",
+  name: "Вторая локальная запись",
+  host: "second.example.invalid",
+  port: 2208,
+  maintenance_until: "2026-01-02T10:00:00Z",
+};
+const bulkButton = (page: Page) =>
+  button(page, "Изменить обслуживание выбранных");
+const bulkDialog = (page: Page) =>
+  page.getByRole("dialog", {
+    name: "Обслуживание выбранных карточек",
+    exact: true,
+  });
+const chooseRow = (page: Page, name: string) =>
+  page.getByRole("checkbox", {
+    name: "Выбрать карточку «" + name + "»",
+    exact: true,
+  });
+const bulkAction = (page: Page) =>
+  bulkDialog(page).getByLabel("Действие с периодом", { exact: true });
+const bulkApply = (page: Page) =>
+  bulkDialog(page).getByRole("button", {
+    name: "Применить к выбранным",
+    exact: true,
+  });
+
+test("An operator reviews the exact selected local snapshots and explicitly sets or clears the entire page-local group", async ({
+  page,
+}) => {
+  const f = await fixture(page, { role: "operator" });
+  f.rows.push({ ...secondLocal });
+  await page.goto(origin() + "/servers");
+  await expect(bulkButton(page)).toBeDisabled();
+  await chooseRow(page, record.name).check();
+  await chooseRow(page, legacy.name).check();
+  await expect(bulkButton(page)).toBeDisabled();
+  await expect(
+    page.getByText(
+      "Обслуживание можно изменить только для выбранных локальных карточек.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  expect(f.api.filter((p) => /^\/servers\/\d+$/.test(p))).toEqual([]);
+  await chooseRow(page, legacy.name).uncheck();
+  await chooseRow(page, secondLocal.name).check();
+  // A saved name/address can change after the list was displayed; review is authoritative.
+  f.rows[0].name = "Уточнённая локальная карточка";
+  f.rows[0].host = "updated.example.invalid";
+  f.rows[0].port = 2222;
+  f.revisions["41"] = "f".repeat(64);
+  await page.setViewportSize({ width: 320, height: 780 });
+  await bulkButton(page).click();
+  const dlg = bulkDialog(page);
+  await expect(
+    dlg.getByText("Уточнённая локальная карточка", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dlg.getByText("updated.example.invalid", { exact: true }),
+  ).toBeVisible();
+  await expect(dlg.getByText("2222", { exact: true })).toBeVisible();
+  await expect(dlg.getByText(secondLocal.name, { exact: true })).toBeVisible();
+  await expect(
+    dlg.locator("time[datetime='2026-01-02T10:00:00Z']"),
+  ).toBeVisible();
+  await expect(dlg.getByText(record.name, { exact: true })).toHaveCount(0);
+  await expect(bulkApply(page)).toBeDisabled();
+  expect(f.api.filter((p) => /^\/servers\/\d+$/.test(p)).sort()).toEqual([
+    "/servers/41",
+    "/servers/43",
+  ]);
+  expect(f.writes).toEqual([]);
+  for (const theme of ["dark", "light"]) {
+    // Theme control is behind the dialog; exercise the current theme and later reopen in the other.
+    if (theme === "light") {
+      await page.keyboard.press("Escape");
+      await expect(dlg).toBeHidden();
+      await expect(bulkButton(page)).toBeFocused();
+      expect(f.writes).toEqual([]);
+      await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+      await bulkButton(page).click();
+      await expect(
+        dlg.getByText("Уточнённая локальная карточка", { exact: true }),
+      ).toBeVisible();
+    }
+    await accessibility(page);
+    expect(await dlg.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(
+      true,
+    );
+  }
+  await bulkAction(page).selectOption("set");
+  const date = dlg.getByLabel("Обслуживание до", { exact: true });
+  await date.fill("2000-01-01T12:00");
+  await bulkApply(page).click();
+  await expect(
+    dlg.getByText("Введите время в будущем, не более чем на 30 дней вперёд.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(f.writes).toEqual([]);
+  const future = await page.evaluate(() => {
+    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16);
+  });
+  await date.fill(future);
+  const expected = await page.evaluate(
+    (v) => new Date(v).toISOString(),
+    future,
+  );
+  await bulkApply(page).click();
+  await expect(dlg).toBeHidden();
+  await expect(
+    page.getByText("Период обновлён для 2 карточек.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Выбрано на странице: 0", { exact: true }),
+  ).toBeVisible();
+  expect(f.writes).toEqual([
+    {
+      p: "/servers/maintenance",
+      m: "PUT",
+      b: {
+        targets: [
+          { server_id: "41", endpoint_revision: "f".repeat(64) },
+          { server_id: "43", endpoint_revision: "c".repeat(64) },
+        ],
+        until: expected,
+      },
+    },
+  ]);
+  await chooseRow(page, "Уточнённая локальная карточка").check();
+  await chooseRow(page, secondLocal.name).check();
+  await bulkButton(page).click();
+  await expect(dlg.getByText(secondLocal.name, { exact: true })).toBeVisible();
+  await bulkAction(page).selectOption("clear");
+  await expect(date).toHaveCount(0);
+  await bulkApply(page).click();
+  await expect(dlg).toBeHidden();
+  await expect(
+    page.getByText("Период обновлён для 2 карточек.", { exact: true }),
+  ).toBeVisible();
+  expect(f.writes.at(-1)).toEqual({
+    p: "/servers/maintenance",
+    m: "PUT",
+    b: {
+      targets: [
+        { server_id: "41", endpoint_revision: "d".repeat(64) },
+        { server_id: "43", endpoint_revision: "e".repeat(64) },
+      ],
+      until: null,
+    },
+  });
+  expect(f.external).toBe(0);
+  expect(f.unexpected).toEqual([]);
+});
+
+test("A malformed selected detail clears the full selection and requires an explicit local refresh", async ({
+  page,
+}) => {
+  let malformed = true;
+  const f = await fixture(page, {
+    role: "operator",
+    custom: async (p, m, r) => {
+      if (p !== "/servers/43" || m !== "GET" || !malformed) return false;
+      await r.fulfill({
+        json: {
+          ...secondLocal,
+          endpoint_revision: "invalid",
+          private_key: "PRIVATE-DIAGNOSTIC",
+        },
+      });
+      return true;
+    },
+  });
+  f.rows.push({ ...secondLocal });
+  await page.goto(origin() + "/servers");
+  await chooseRow(page, record.name).check();
+  await chooseRow(page, secondLocal.name).check();
+  await bulkButton(page).click();
+  await expect(
+    page.getByText(
+      "Не удалось подтвердить все выбранные карточки. Обновите каталог и выберите их заново.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(bulkDialog(page)).toBeHidden();
+  await expect(
+    page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText("Выбрано на странице: 0", { exact: true }),
+  ).toBeVisible();
+  await expect(chooseRow(page, record.name)).toBeDisabled();
+  expect(f.queries).toHaveLength(1);
+  expect(f.writes).toEqual([]);
+  malformed = false;
+  await button(page, "Обновить каталог").click();
+  await expect(chooseRow(page, record.name)).toBeEnabled();
+  expect(f.queries).toHaveLength(2);
+  await chooseRow(page, record.name).check();
+  await chooseRow(page, secondLocal.name).check();
+  await bulkButton(page).click();
+  await expect(
+    bulkDialog(page).getByText(secondLocal.name, { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(f.writes).toEqual([]);
+  expect(f.external).toBe(0);
+});
+
+test("A pending group cannot be changed or replayed; stale or partial completion requires refresh and re-selection", async ({
+  page,
+}) => {
+  let outcome: "stale" | "partial" = "stale",
+    release!: () => void;
+  const hold = new Promise<void>((ok) => (release = ok));
+  const f = await fixture(page, {
+    role: "operator",
+    custom: async (p, m, r) => {
+      if (p !== "/servers/maintenance" || m !== "PUT") return false;
+      if (outcome === "stale") {
+        await hold;
+        await r.fulfill({
+          status: 409,
+          headers: { "X-Request-ID": "sample" },
+          json: {
+            error: { code: "conflict_state", field: "PRIVATE-DIAGNOSTIC" },
+            request_id: "sample",
+          },
+        });
+      } else await r.fulfill({ json: { items: [record], total: 2 } });
+      return true;
+    },
+  });
+  f.rows.push({ ...secondLocal });
+  await page.goto(origin() + "/servers");
+  await chooseRow(page, record.name).check();
+  await chooseRow(page, secondLocal.name).check();
+  await bulkButton(page).click();
+  await bulkAction(page).selectOption("clear");
+  await bulkApply(page).click();
+  try {
+    await expect.poll(() => f.writes.length).toBe(1);
+    await expect(bulkAction(page)).toBeDisabled();
+    await expect(bulkApply(page)).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(bulkDialog(page)).toBeVisible();
+    await bulkApply(page).dispatchEvent("click");
+    expect(f.writes).toHaveLength(1);
+  } finally {
+    release();
+  }
+  await expect(bulkDialog(page)).toBeHidden();
+  await expect(
+    page.getByText(
+      "Состояние выбранных карточек изменилось. Обновите каталог и выберите их заново.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+  ).toHaveCount(0);
+  await expect(button(page, "Обновить каталог")).toBeFocused();
+  await expect(bulkButton(page)).toBeDisabled();
+  expect(f.queries).toHaveLength(1);
+  outcome = "partial";
+  await button(page, "Обновить каталог").click();
+  await expect(chooseRow(page, record.name)).toBeEnabled();
+  await chooseRow(page, record.name).check();
+  await chooseRow(page, secondLocal.name).check();
+  await bulkButton(page).click();
+  await bulkAction(page).selectOption("clear");
+  await bulkApply(page).click();
+  await expect(
+    page.getByText(
+      "Результат группового изменения не подтверждён. Обновите каталог и проверьте состояние карточек.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(chooseRow(page, record.name)).toBeDisabled();
+  expect(f.writes).toHaveLength(2);
+  expect(f.queries).toHaveLength(2);
+  expect(f.external).toBe(0);
+});
+
+for (const malformed of ["html", "broken_json"] as const) {
+  test(`BUG-55: committed group with intermediary ${malformed} response requires reconciliation`, async ({
+    page,
+  }) => {
+    let f: Awaited<ReturnType<typeof fixture>>;
+    f = await fixture(page, {
+      role: "operator",
+      custom: async (p, m, r) => {
+        if (p !== "/servers/maintenance" || m !== "PUT") return false;
+        for (const row of f.rows.filter(
+          (x) => x.id === "41" || x.id === "43",
+        )) {
+          row.maintenance_until = null;
+          f.revisions[row.id] = "d".repeat(64);
+        }
+        await r.fulfill({
+          status: 400,
+          headers: { "X-Request-ID": "intermediary" },
+          contentType: malformed === "html" ? "text/html" : "application/json",
+          body:
+            malformed === "html"
+              ? "<html>intermediary failure</html>"
+              : "{broken json",
+        });
+        return true;
+      },
+    });
+    f.rows[0].maintenance_until = secondLocal.maintenance_until;
+    f.rows.push({ ...secondLocal });
+    await page.goto(origin() + "/servers");
+    await chooseRow(page, record.name).check();
+    await chooseRow(page, secondLocal.name).check();
+    await bulkButton(page).click();
+    await expect(bulkDialog(page).locator("time")).toHaveCount(2);
+    await bulkAction(page).selectOption("clear");
+    await bulkApply(page).click();
+    await expect(bulkDialog(page)).toBeHidden();
+    await expect(
+      page.getByText(
+        "Результат группового изменения не подтверждён. Обновите каталог и проверьте состояние карточек.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(chooseRow(page, record.name)).toBeDisabled();
+    expect(f.writes).toHaveLength(1);
+    expect(f.queries).toHaveLength(1);
+    await button(page, "Обновить каталог").click();
+    await chooseRow(page, record.name).check();
+    await chooseRow(page, secondLocal.name).check();
+    await bulkButton(page).click();
+    await expect(
+      bulkDialog(page).getByText("Не назначен", { exact: true }),
+    ).toHaveCount(2);
+    await page.keyboard.press("Escape");
+    expect(f.writes).toHaveLength(1);
+    expect(f.external).toBe(0);
+  });
+}
+
+test("BUG-56: committed wizard create with uncorrelated rejection does not permit another create", async ({
+  page,
+}) => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers" && m === "POST") {
+        f.rows.unshift({
+          ...record,
+          ...r.request().postDataJSON(),
+          id: "50",
+          inventory_only: true,
+        });
+        await r.fulfill({
+          status: 409,
+          headers: { "X-Request-ID": "intermediary" },
+          json: {
+            error: { code: "name_taken", field: "name" },
+            request_id: "unrelated",
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  await enterWizard(page);
+  await expect(page).toHaveURL(origin() + "/servers/new?pending=1");
+  await expect(
+    page.getByText("Результат сохранения неизвестен.", { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, "Создать карточку")).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page.getByText("Результат сохранения неизвестен.", { exact: true }),
+  ).toBeVisible();
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+  expect(f.rows.filter((x) => x.id === "50")).toHaveLength(1);
+  expect(f.external).toBe(0);
+});

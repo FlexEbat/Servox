@@ -99,10 +99,14 @@ it("accepts only a complete valid local create result as authority to resume", (
 
 it("never authorizes a repeat after ambiguous or malformed create outcomes", () => {
   const err = (status: number, code: string) =>
-    new APIError(status, {
-      error: { code, field: "name" },
-      request_id: "fixture",
-    });
+    new APIError(
+      status,
+      {
+        error: { code, field: "name" },
+        request_id: "fixture",
+      },
+      true,
+    );
   for (const code of [
     "name_invalid",
     "host_invalid",
@@ -132,6 +136,10 @@ it("never authorizes a repeat after ambiguous or malformed create outcomes", () 
     new APIError(409, {
       error: { code: "name_taken", field: "name" },
       request_id: "",
+    }),
+    new APIError(409, {
+      error: { code: "name_taken", field: "name" },
+      request_id: "uncorrelated",
     }),
   ])
     expect(definiteCreateRejection(e)).toBe(false);
