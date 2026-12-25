@@ -60,3 +60,75 @@ test("S0A.10: JSON client never leaves its namespace and preserves error fields"
   run.mockResolvedValue(new Response("not JSON", { status: 500 }));
   await expect(api("/x", {}, run)).rejects.toBeInstanceOf(APIError);
 });
+
+test("correlation is separate from legacy error presentation and normal success", async () => {
+  const envelope = {
+    error: { code: "invalid_json", field: "targets" },
+    request_id: "sample",
+  };
+  const valid = new Response(JSON.stringify(envelope), {
+    status: 400,
+    headers: {
+      "Content-Type": "Application/JSON; charset=utf-8",
+      "X-Request-ID": "sample",
+    },
+  });
+  await expect(api("/x", {}, async () => valid)).rejects.toMatchObject({
+    status: 400,
+    detail: envelope,
+    hasWireEnvelope: true,
+  });
+  const missingType = new Response(JSON.stringify(envelope), {
+    status: 400,
+    headers: { "X-Request-ID": "sample" },
+  });
+  missingType.headers.delete("Content-Type");
+  await expect(api("/x", {}, async () => missingType)).rejects.toMatchObject({
+    status: 400,
+    detail: envelope,
+    hasWireEnvelope: false,
+  });
+  for (const body of [
+    null,
+    [],
+    { error: { code: "invalid_json", field: 1 }, request_id: "sample" },
+    { error: { code: true, field: "targets" }, request_id: "sample" },
+    { error: null, request_id: "sample" },
+    { error: "invalid_json", request_id: "sample" },
+    { error: envelope.error, request_id: 1 },
+    { error: envelope.error },
+    "intermediary",
+  ]) {
+    await expect(
+      api(
+        "/x",
+        {},
+        async () =>
+          new Response(JSON.stringify(body), {
+            status: 400,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Request-ID": "sample",
+            },
+          }),
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      detail: {
+        error: { code: "invalid_json", field: "" },
+        request_id: "sample",
+      },
+      hasWireEnvelope: false,
+    });
+  }
+  await expect(
+    api("/x", {}, async () => new Response(null, { status: 205 })),
+  ).resolves.toBeUndefined();
+  await expect(
+    api(
+      "/x",
+      {},
+      async () => new Response(JSON.stringify({ value: 1 }), { status: 200 }),
+    ),
+  ).resolves.toEqual({ value: 1 });
+});

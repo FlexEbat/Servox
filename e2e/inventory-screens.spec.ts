@@ -72,7 +72,11 @@ async function fixture(
     const json = async (x: unknown, status = 200) =>
       route.fulfill({ status, json: x });
     const error = (code: string, status: number, field = "") =>
-      json({ error: { code, field }, request_id: "sample" }, status);
+      route.fulfill({
+        status,
+        headers: { "X-Request-ID": "sample" },
+        json: { error: { code, field }, request_id: "sample" },
+      });
     if (p === "/setup/status") return json({ needs_setup: false });
     if (p === "/auth/me") {
       if (opts.role === "guest") return error("unauthenticated", 401);
@@ -1043,6 +1047,7 @@ test("Wizard definite duplicate-name rejection permits corrected metadata only o
         first = false;
         await r.fulfill({
           status: 409,
+          headers: { "X-Request-ID": "fixture" },
           json: {
             error: { code: "name_taken", field: "name" },
             request_id: "fixture",
@@ -1609,6 +1614,7 @@ test("A pending group cannot be changed or replayed; stale or partial completion
         await hold;
         await r.fulfill({
           status: 409,
+          headers: { "X-Request-ID": "sample" },
           json: {
             error: { code: "conflict_state", field: "PRIVATE-DIAGNOSTIC" },
             request_id: "sample",
@@ -1666,5 +1672,106 @@ test("A pending group cannot be changed or replayed; stale or partial completion
   await expect(chooseRow(page, record.name)).toBeDisabled();
   expect(f.writes).toHaveLength(2);
   expect(f.queries).toHaveLength(2);
+  expect(f.external).toBe(0);
+});
+
+for (const malformed of ["html", "broken_json"] as const) {
+  test(`BUG-55: committed group with intermediary ${malformed} response requires reconciliation`, async ({
+    page,
+  }) => {
+    let f: Awaited<ReturnType<typeof fixture>>;
+    f = await fixture(page, {
+      role: "operator",
+      custom: async (p, m, r) => {
+        if (p !== "/servers/maintenance" || m !== "PUT") return false;
+        for (const row of f.rows.filter(
+          (x) => x.id === "41" || x.id === "43",
+        )) {
+          row.maintenance_until = null;
+          f.revisions[row.id] = "d".repeat(64);
+        }
+        await r.fulfill({
+          status: 400,
+          headers: { "X-Request-ID": "intermediary" },
+          contentType: malformed === "html" ? "text/html" : "application/json",
+          body:
+            malformed === "html"
+              ? "<html>intermediary failure</html>"
+              : "{broken json",
+        });
+        return true;
+      },
+    });
+    f.rows[0].maintenance_until = secondLocal.maintenance_until;
+    f.rows.push({ ...secondLocal });
+    await page.goto(origin() + "/servers");
+    await chooseRow(page, record.name).check();
+    await chooseRow(page, secondLocal.name).check();
+    await bulkButton(page).click();
+    await expect(bulkDialog(page).locator("time")).toHaveCount(2);
+    await bulkAction(page).selectOption("clear");
+    await bulkApply(page).click();
+    await expect(bulkDialog(page)).toBeHidden();
+    await expect(
+      page.getByText(
+        "Результат группового изменения не подтверждён. Обновите каталог и проверьте состояние карточек.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(chooseRow(page, record.name)).toBeDisabled();
+    expect(f.writes).toHaveLength(1);
+    expect(f.queries).toHaveLength(1);
+    await button(page, "Обновить каталог").click();
+    await chooseRow(page, record.name).check();
+    await chooseRow(page, secondLocal.name).check();
+    await bulkButton(page).click();
+    await expect(
+      bulkDialog(page).getByText("Не назначен", { exact: true }),
+    ).toHaveCount(2);
+    await page.keyboard.press("Escape");
+    expect(f.writes).toHaveLength(1);
+    expect(f.external).toBe(0);
+  });
+}
+
+test("BUG-56: committed wizard create with uncorrelated rejection does not permit another create", async ({
+  page,
+}) => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers" && m === "POST") {
+        f.rows.unshift({
+          ...record,
+          ...r.request().postDataJSON(),
+          id: "50",
+          inventory_only: true,
+        });
+        await r.fulfill({
+          status: 409,
+          headers: { "X-Request-ID": "intermediary" },
+          json: {
+            error: { code: "name_taken", field: "name" },
+            request_id: "unrelated",
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  await enterWizard(page);
+  await expect(page).toHaveURL(origin() + "/servers/new?pending=1");
+  await expect(
+    page.getByText("Результат сохранения неизвестен.", { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, "Создать карточку")).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page.getByText("Результат сохранения неизвестен.", { exact: true }),
+  ).toBeVisible();
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+  expect(f.rows.filter((x) => x.id === "50")).toHaveLength(1);
   expect(f.external).toBe(0);
 });

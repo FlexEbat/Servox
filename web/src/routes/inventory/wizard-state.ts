@@ -88,7 +88,7 @@ const createValidation = new Set([
 export function definiteCreateRejection(error: unknown): boolean {
   return (
     error instanceof APIError &&
-    !!error.detail.request_id &&
+    error.hasWireEnvelope &&
     ((error.status === 400 && createValidation.has(error.detail.error.code)) ||
       (error.status === 409 && error.detail.error.code === "name_taken"))
   );

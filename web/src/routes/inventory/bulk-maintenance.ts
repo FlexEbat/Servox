@@ -194,7 +194,7 @@ export function bulkCompleted(
   return true;
 }
 export function bulkFault(e: unknown): TextKey {
-  if (e instanceof APIError) {
+  if (e instanceof APIError && e.hasWireEnvelope) {
     if (e.status === 409 && e.detail.error.code === "conflict_state")
       return "bulkStale";
     if (

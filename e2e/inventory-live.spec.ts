@@ -414,7 +414,13 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     const beforeStale = await readCards();
     const staleBatch = await submitBatch(staleDialog);
     expect(staleBatch.status()).toBe(409);
-    expect((await staleBatch.json()).error.code).toBe("conflict_state");
+    const staleFailure = await staleBatch.json();
+    expect(staleFailure.error.code).toBe("conflict_state");
+    expect(staleFailure.request_id).toBeTruthy();
+    expect(staleBatch.headers()["x-request-id"]).toBe(staleFailure.request_id);
+    expect(staleBatch.headers()["content-type"]).toMatch(
+      /^application\/json(?:;|$)/i,
+    );
     const afterStale = await readCards();
     expect(
       afterStale.map((v) => [v.maintenance_until, v.endpoint_revision]),
@@ -422,6 +428,12 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
       beforeStale.map((v) => [v.maintenance_until, v.endpoint_revision]),
     );
     await expect(staleDialog).toBeHidden();
+    await expect(
+      page.getByText(
+        "Состояние выбранных карточек изменилось. Обновите каталог и выберите их заново.",
+        { exact: true },
+      ),
+    ).toBeVisible();
     await page
       .getByRole("button", { name: "Обновить каталог", exact: true })
       .click();

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { APIError } from "../../lib/api";
+import { api, APIError } from "../../lib/api";
 import {
   selectedPageIDs,
   reviewCard,
@@ -252,10 +252,14 @@ it("rejects noncanonical ID suffixes and normalized calendar dates", () => {
 });
 it("only shows fixed safe outcome categories", () => {
   const err = (status: number, code: string) =>
-    new APIError(status, {
-      error: { code, field: "PRIVATE" },
-      request_id: "PRIVATE",
-    });
+    new APIError(
+      status,
+      {
+        error: { code, field: "PRIVATE" },
+        request_id: "PRIVATE",
+      },
+      true,
+    );
   expect(bulkFault(err(409, "conflict_state"))).toBe("bulkStale");
   expect(bulkFault(err(400, "invalid_json"))).toBe("bulkRejected");
   expect(bulkFault(err(400, "until_invalid"))).toBe("bulkRejected");
@@ -263,4 +267,91 @@ it("only shows fixed safe outcome categories", () => {
   expect(bulkFault(err(403, "forbidden"))).toBe("bulkRejected");
   expect(bulkFault(err(500, "conflict_state"))).toBe("bulkUncertain");
   expect(bulkFault(Error("PRIVATE"))).toBe("bulkUncertain");
+  expect(
+    bulkFault(
+      new APIError(400, {
+        error: { code: "invalid_json", field: "targets" },
+        request_id: "header-only",
+      }),
+    ),
+  ).toBe("bulkUncertain");
+});
+
+it("BUG-55: only a complete correlated JSON rejection proves the batch failed", async () => {
+  const envelope = {
+    error: { code: "invalid_json", field: "targets" },
+    request_id: "sample",
+  };
+  const classify = async (
+    body: string,
+    status = 400,
+    contentType = "application/json; charset=utf-8",
+    requestID = "sample",
+  ) => {
+    try {
+      await api(
+        "/servers/maintenance",
+        { method: "PUT" },
+        async () =>
+          new Response(body, {
+            status,
+            headers: { "Content-Type": contentType, "X-Request-ID": requestID },
+          }),
+      );
+      throw Error("fixture expected a failure");
+    } catch (e) {
+      expect(e).toBeInstanceOf(APIError);
+      return bulkFault(e);
+    }
+  };
+  expect(await classify(JSON.stringify(envelope))).toBe("bulkRejected");
+  for (const [body, type, header] of [
+    ["<html>intermediary failure</html>", "text/html", "sample"],
+    ["{broken json", "application/json", "sample"],
+    ["", "application/json", "sample"],
+    [
+      JSON.stringify({ ...envelope, extra: true }),
+      "application/json",
+      "sample",
+    ],
+    [
+      JSON.stringify({
+        ...envelope,
+        error: { ...envelope.error, extra: true },
+      }),
+      "application/json",
+      "sample",
+    ],
+    [JSON.stringify({ ...envelope, request_id: "" }), "application/json", ""],
+    [JSON.stringify(envelope), "application/json", "different"],
+    [JSON.stringify(envelope), "application/json", ""],
+    [JSON.stringify(envelope), "text/html", "sample"],
+    [
+      JSON.stringify({ error: { code: "invalid_json" }, request_id: "sample" }),
+      "application/json",
+      "sample",
+    ],
+  ])
+    expect(await classify(body, 400, type, header)).toBe("bulkUncertain");
+  expect(await classify(JSON.stringify(envelope), 500)).toBe("bulkUncertain");
+  expect(
+    await classify(
+      JSON.stringify({
+        ...envelope,
+        error: { code: "conflict_state", field: "" },
+      }),
+      409,
+    ),
+  ).toBe("bulkStale");
+  expect(
+    await classify(
+      JSON.stringify({
+        ...envelope,
+        error: { code: "conflict_state", field: "" },
+      }),
+      409,
+      "application/json",
+      "different",
+    ),
+  ).toBe("bulkUncertain");
 });
