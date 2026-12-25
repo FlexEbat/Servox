@@ -34,7 +34,7 @@ func TestReusableResponseAssertions(t *testing.T) {
 	if !bad.fatal {
 		t.Fatal("accepted incorrect destination")
 	}
-	if Storage(t).SchemaVersion() != 1 {
+	if Storage(t).SchemaVersion() != 2 {
 		t.Fatal("unexpected temporary storage version")
 	}
 }

@@ -37,7 +37,7 @@ func adminCommand(ctx context.Context, args []string, get func(string) string, o
 		return 2
 	}
 	op, rawName := positional[0], positional[1]
-	open := store.Open
+	open := store.OpenForAdmin
 	check := (*store.Store).CheckKey
 	auditOp := op
 	name, _ := validate.Username(rawName)

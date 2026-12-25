@@ -3,8 +3,10 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"servox/internal/secrets"
 )
@@ -35,6 +38,8 @@ func fixtureInsert(name string) string {
 		return "INSERT INTO server(id,name,host,port,group_id,country,description,status,last_error,privilege_mode,jump_server_id,host_key_type,host_key_fingerprint,host_key_pinned_at,os_id,os_version,kernel,arch,exporter_state,exporter_version,terminal_enabled,maintenance_until,last_seen_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
 	case "server_credential":
 		return "INSERT INTO server_credential(server_id,public_key,private_key_enc,created_at,rotate_after,prev_public_key) VALUES(?,?,?,?,?,?)"
+	case "server_credential_candidate":
+		return "INSERT INTO server_credential_candidate(server_id,public_key,private_key_enc,created_at,base_fingerprint,base_created_at,binding,proof_outcome,proof_checked_at,proof_binding,proof_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
 	case "variable":
 		return "INSERT INTO variable(id,name,scope_type,scope_id,value_enc,is_secret,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?)"
 	case "channel":
@@ -51,6 +56,8 @@ func fixtureSelect(name string) string {
 		return "SELECT totp_secret_enc FROM user"
 	case "server_credential.private_key_enc":
 		return "SELECT private_key_enc FROM server_credential"
+	case "server_credential_candidate.private_key_enc":
+		return "SELECT private_key_enc FROM server_credential_candidate"
 	case "variable.value_enc":
 		return "SELECT value_enc FROM variable"
 	case "channel.config_enc":
@@ -148,10 +155,16 @@ func TestS1_6RotateAllColumnsWithAtomicRollback(t *testing.T) {
 	}
 	plain := secrets.New([]byte("disposable rotation fixture"))
 	defer plain.Wipe()
-	purposes := []string{"user.totp_secret_enc", "server_credential.private_key_enc", "variable.value_enc", "channel.config_enc", "ansible_project.git_key_enc", "ansible_project.vault_password_enc"}
+	purposes := []string{"user.totp_secret_enc", "server_credential.private_key_enc", "variable.value_enc", "channel.config_enc", "ansible_project.git_key_enc", "ansible_project.vault_password_enc", "server_credential_candidate.private_key_enc"}
+	candidateSeed := secrets.New(make([]byte, 32))
+	defer candidateSeed.Wipe()
 	sealed := map[string]string{}
 	for _, p := range purposes {
-		out, e := secrets.Seal(a, p, 1, plain)
+		value := plain
+		if p == "server_credential_candidate.private_key_enc" {
+			value = candidateSeed
+		}
+		out, e := secrets.Seal(a, p, 1, value)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -163,6 +176,12 @@ func TestS1_6RotateAllColumnsWithAtomicRollback(t *testing.T) {
 	secureRow(t, s, "variable", map[string]any{"scope_type": "global", "value_enc": sealed[purposes[2]]})
 	secureRow(t, s, "channel", map[string]any{"kind": "email", "locale": "en", "config_enc": sealed[purposes[3]]})
 	secureRow(t, s, "ansible_project", map[string]any{"source": "inline", "git_key_enc": sealed[purposes[4]], "vault_password_enc": sealed[purposes[5]]})
+	private := ed25519.NewKeyFromSeed(candidateSeed.Reveal())
+	defer clear(private)
+	public := serviceKeyPrefix + base64.StdEncoding.EncodeToString(append([]byte(ed25519WirePrefix), private[ed25519.SeedSize:]...))
+	at := stamp(time.Unix(100, 0))
+	secureRow(t, s, "server_credential_candidate", map[string]any{"server_id": 1, "private_key_enc": sealed[purposes[6]], "public_key": public, "created_at": at, "base_created_at": at, "base_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "binding": strings.Repeat("a", 64)})
+
 	var inventory []string
 	rows, e := s.main.Query("SELECT s.name||'.'||p.name FROM sqlite_schema s,pragma_table_info(s.name) p WHERE s.type='table' AND p.name GLOB '*_enc' ORDER BY 1")
 	if e != nil {
@@ -190,7 +209,11 @@ func TestS1_6RotateAllColumnsWithAtomicRollback(t *testing.T) {
 				t.Fatal(e)
 			}
 			x, e := secrets.Open(k, p, 1, v)
-			if e != nil || !bytes.Equal(plain.Reveal(), x.Reveal()) || (v == sealed[p]) != same {
+			want := plain
+			if p == "server_credential_candidate.private_key_enc" {
+				want = candidateSeed
+			}
+			if e != nil || !bytes.Equal(want.Reveal(), x.Reveal()) || (v == sealed[p]) != same {
 				t.Fatal("incorrect value for " + p)
 			}
 			x.Wipe()
