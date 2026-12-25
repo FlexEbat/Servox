@@ -7,7 +7,13 @@
   import { api } from "../../lib/api";
   import { tr, type PageData } from "../identity/model";
   import type { Me } from "../types";
-  import { routeID, type Group, type Server, type CardValues } from "./model";
+  import {
+    routeID,
+    statusText,
+    type Group,
+    type Server,
+    type CardValues,
+  } from "./model";
   import { detailCard, endpointRevision } from "./detail-data";
   import {
     createdCardID,
@@ -214,6 +220,10 @@
     <p role="status" tabindex="-1" bind:this={status}>{tr('invWizardSaved')} <a href={'/servers/'+savedID}>{item.name}</a></p>
     {#if item.inventory_only===true&&item.host_key?.fingerprint&&endpointRevision(item.endpoint_revision)}
       <p>{tr('invWizardPinned')}</p><dl class="identity-facts"><div><dt>{tr('pinTitle')}</dt><dd><code>{item.host_key.key_type}</code><br/><code>{item.host_key.fingerprint}</code></dd></div></dl>
+      <p class="inventory-state">{statusText(item.status)}</p>
+      {#if item.status==='host_key_mismatch'}<p role="alert">{tr('invMismatchHint')}</p>
+      {:else}<p>{tr(item.status==='offline'?'invOfflineHint':'invStatusHint')}</p>{/if}
+
     {:else if item.inventory_only!==true}<p>{tr('invReadonly')}</p>
     {:else if item.host_key&&!item.host_key.fingerprint&&endpointRevision(item.endpoint_revision)}<p>{tr('invWizardPinOptional')}</p>{/if}
     <p>{tr('invWizardLeaveHint')}</p>

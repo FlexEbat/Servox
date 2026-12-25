@@ -898,7 +898,7 @@ test("Local add wizard resumes saved card and requires manual fingerprint proof 
     .fill(wizardProof.fingerprint);
   await dialog.getByRole("button", { name: "Подтвердить отпечаток" }).click();
   await expect(
-    page.getByText("Ключ узла закреплён", { exact: true }),
+    page.getByText("Сохранённый закреплённый ключ", { exact: true }),
   ).toBeVisible();
   await expect(button(page, "Запросить отпечаток")).toHaveCount(0);
   expect(f.writes.map((x) => x.p)).toEqual([
@@ -1275,3 +1275,74 @@ test("Wizard auth redirect preserves only the safe pending or saved marker", asy
   expect(f.api.filter((p) => p.startsWith("/servers/"))).toEqual([]);
   expect(f.external).toBe(0);
 });
+
+for (const status of ["host_key_mismatch", "offline", "unknown"] as const) {
+  test(
+    "Wizard resumed pinned card reports saved identity and " + status,
+    async ({ page }) => {
+      const f = await fixture(page, {
+        fresh: true,
+        custom: async (p, m, r) => {
+          if (p === "/servers/41" && m === "GET") {
+            await r.fulfill({
+              json: {
+                ...record,
+                status,
+                host_key: wizardPin,
+                endpoint_revision: wizardRevision,
+              },
+            });
+            return true;
+          }
+          return false;
+        },
+      });
+      await page.goto(origin() + "/servers/new?card=41");
+      if (status === "host_key_mismatch") {
+        await expect(page.getByRole("alert")).toContainText(
+          "Ранее полученный ключ отличался от сохранённого.",
+        );
+        await expect(
+          page.getByText("Сохранённая пометка: ключ узла изменился", {
+            exact: true,
+          }),
+        ).toBeVisible();
+      } else if (status === "offline") {
+        await expect(
+          page.getByText("Сохранённая пометка: недоступен", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          page.getByText(
+            "Старая пометка не описывает текущее состояние узла.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+      } else {
+        await expect(
+          page.getByText("Доступность не проверялась", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          page.getByText(
+            "Это запись в каталоге, а не результат проверки узла.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+      }
+      await expect(
+        page.getByText("Сохранённый закреплённый ключ", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText(wizardProof.fingerprint, { exact: true }),
+      ).toBeVisible();
+      await expect(button(page, "Запросить отпечаток")).toHaveCount(0);
+      expect(f.writes).toEqual([]);
+      expect(f.api.filter((p) => p === "/servers/41")).toHaveLength(1);
+      await page
+        .getByRole("link", { name: "Завершить мастер", exact: true })
+        .click();
+      await expect(page).toHaveURL(origin() + "/servers/41");
+      expect(f.writes).toEqual([]);
+      expect(f.external).toBe(0);
+    },
+  );
+}
