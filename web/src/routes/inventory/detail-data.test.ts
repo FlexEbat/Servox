@@ -435,6 +435,10 @@ it("accepts only fixed historical access outcomes with canonical UTC instants", 
     last_access_check: { state: "verified" as const, at },
   };
   expect(detailCard(card).last_access_check).toEqual({ state: "verified", at });
+  for (const endpoint_revision of ["", "invalid", undefined])
+    expect(
+      detailCard({ ...card, endpoint_revision }).last_access_check,
+    ).toBeUndefined();
   expect(
     detailCard({ ...card, inventory_only: false }).last_access_check,
   ).toBeUndefined();

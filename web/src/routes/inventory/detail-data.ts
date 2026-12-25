@@ -88,6 +88,7 @@ export function detailCard(v: Server, previous?: RecordedFacts): Server {
       ? { jump_topology: recordedTopology(v.jump_topology) }
       : {}),
     ...(v.inventory_only === true &&
+    endpointRevision(v.endpoint_revision) &&
     storedHostKey(v.host_key)?.fingerprint &&
     recordedAccessCheck(v.last_access_check)
       ? { last_access_check: recordedAccessCheck(v.last_access_check) }

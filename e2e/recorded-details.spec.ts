@@ -1784,3 +1784,65 @@ test("Durable access observation remains historical and refreshes after explicit
   expect(f.state.foreign).toBe(0);
   expect(f.state.unexpected).toBe(0);
 });
+
+for (const code of ["conflict_state", "host_key_mismatch"] as const) {
+  test(
+    "Stale pin invalidates verified access history: " + code,
+    async ({ page }) => {
+      const f = await stub(page, {
+        secure: true,
+        fresh: true,
+        hostKey: olderPin,
+      });
+      f.state.lastAccessCheck = {
+        state: "verified",
+        at: "2026-02-01T10:00:00.000000000Z",
+      };
+      await page.goto(f.root + "/servers/41");
+      const history = page.getByText("Вход был подтверждён", { exact: false });
+      await expect(history).toBeVisible();
+      await tab(page, "Проверка доступа").click();
+      await page
+        .getByRole("button", { name: "Ввести данные доступа", exact: true })
+        .click();
+      await page
+        .getByLabel("Имя пользователя узла", { exact: true })
+        .fill("sample");
+      await page
+        .getByLabel("Пароль узла", { exact: true })
+        .fill("synthetic-local-only");
+      f.state.verifyReply = async (r) => {
+        if (code === "conflict_state") {
+          f.state.hostKey = { ...key, pinned_at: "2026-02-01T11:00:00Z" };
+          f.state.endpointRevision = nextRevision;
+          f.state.lastAccessCheck = undefined;
+        }
+        await f.fail(r, 409, code);
+      };
+      await page
+        .getByRole("button", { name: "Проверить доступ один раз", exact: true })
+        .click();
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(history).toHaveCount(0);
+      await expect(tab(page, "Проверка доступа")).toHaveCount(0);
+      await expect(page.getByLabel("Пароль узла", { exact: true })).toHaveCount(
+        0,
+      );
+      expect(f.state.details).toBe(1);
+      expect(f.state.verifications).toHaveLength(1);
+      await page
+        .getByRole("button", {
+          name: "Обновить сохранённое состояние",
+          exact: true,
+        })
+        .click();
+      await expect(tab(page, "Проверка доступа")).toBeVisible();
+      if (code === "conflict_state") await expect(history).toHaveCount(0);
+      else await expect(history).toBeVisible();
+      expect(f.state.details).toBe(2);
+      expect(f.state.verifications).toHaveLength(1);
+      expect(f.state.foreign).toBe(0);
+      expect(f.state.unexpected).toBe(0);
+    },
+  );
+}

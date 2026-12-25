@@ -177,7 +177,12 @@
       endpointRevision(item.endpoint_revision) !== shown
     )
       return;
-    item = { ...item, endpoint_revision: "", host_key: undefined };
+    item = {
+      ...item,
+      endpoint_revision: "",
+      host_key: undefined,
+      last_access_check: undefined,
+    };
     staleReason = reason;
     void focusCard();
   }
