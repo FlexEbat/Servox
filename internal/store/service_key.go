@@ -69,7 +69,23 @@ func init() {
 	})
 }
 
+// Only the already validated historical version may use the v1 credential
+// contract. Missing SQL tables or unknown versions must not trigger fallback.
+func (t *AuthTx) candidateStorageEnabled() (bool, error) {
+	switch t.mainVersion {
+	case historicalSchemaVersion:
+		return false, nil
+	case mainSchemaVersion:
+		return true, nil
+	default:
+		return false, ErrInventoryConflict
+	}
+}
+
 func (t *AuthTx) serviceKeyProjection(id int64, row HostKeyTarget) (ServiceKeyDraft, error) {
+	if _, e := t.candidateStorageEnabled(); e != nil {
+		return ServiceKeyDraft{}, e
+	}
 	if row.Pin.Fingerprint == "" {
 		return ServiceKeyDraft{}, ErrInventoryConflict
 	}
@@ -145,8 +161,16 @@ func (t *AuthTx) IssueServiceKeyDraft(id int64, revision, name string, key secre
 }
 
 func (t *AuthTx) insertServiceKeyDraft(id int64, public, sealed, updated string) (ServiceKeyDraft, error) {
+	enabled, e := t.candidateStorageEnabled()
+	if e != nil {
+		return ServiceKeyDraft{}, e
+	}
+	query := "SELECT EXISTS(SELECT 1 FROM server_credential WHERE public_key=?)"
+	if enabled {
+		query = "SELECT EXISTS(SELECT 1 FROM server_credential WHERE public_key=?1 UNION ALL SELECT 1 FROM server_credential_candidate WHERE public_key=?1)"
+	}
 	var duplicate bool
-	e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server_credential WHERE public_key=?1 UNION ALL SELECT 1 FROM server_credential_candidate WHERE public_key=?1)", public).Scan(&duplicate)
+	e = t.db.QueryRowContext(t.ctx, query, public).Scan(&duplicate)
 	if e != nil {
 		return ServiceKeyDraft{}, e
 	}
@@ -175,12 +199,15 @@ func (t *AuthTx) DiscardServiceKeyDraft(id int64, revision, name, fingerprint st
 	if !row.HasDraft || out.Fingerprint != fingerprint {
 		return ServiceKeyDraft{}, ErrInventoryConflict
 	}
-	var candidate bool
-	if e = t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server_credential_candidate WHERE server_id=?)", id).Scan(&candidate); e != nil {
-		return ServiceKeyDraft{}, e
-	}
-	if candidate {
-		return ServiceKeyDraft{}, ErrInventoryConflict
+	// draftMutationTarget already checked the known schema version above.
+	if t.mainVersion == mainSchemaVersion {
+		var candidate bool
+		if e = t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server_credential_candidate WHERE server_id=?)", id).Scan(&candidate); e != nil {
+			return ServiceKeyDraft{}, e
+		}
+		if candidate {
+			return ServiceKeyDraft{}, ErrInventoryConflict
+		}
 	}
 	if e = t.exec("DELETE FROM server_credential WHERE server_id=?", id); e != nil {
 		return ServiceKeyDraft{}, e

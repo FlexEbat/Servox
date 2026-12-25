@@ -11,7 +11,8 @@ import (
 
 type AuthTx struct {
 	*Tx
-	ctx context.Context
+	ctx         context.Context
+	mainVersion int // Validated by storage open; never infer v1 from a failed SQL query.
 }
 
 // AuthTransaction reserves SQLite's writer before decisions, so independent CLI
@@ -21,7 +22,7 @@ func (s *Store) AuthTransaction(ctx context.Context, fn func(*AuthTx) error) err
 		if _, e := t.db.ExecContext(ctx, "UPDATE meta SET value=value WHERE key='master_key_check'"); e != nil {
 			return e
 		}
-		return fn(&AuthTx{t, ctx})
+		return fn(&AuthTx{Tx: t, ctx: ctx, mainVersion: s.mainVersion})
 	})
 }
 

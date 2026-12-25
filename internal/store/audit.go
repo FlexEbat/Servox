@@ -169,7 +169,11 @@ func verifyAuditRows(anchor, tip audit.Checkpoint, rows auditRows) (audit.Verifi
 }
 func (s *Store) VerifyAuditChain(ctx context.Context) (audit.Verification, error) {
 	var v audit.Verification
-	e := s.Tx(ctx, func(t *Tx) error { var e error; v, e = (&AuthTx{t, ctx}).VerifyAuditChain(); return e })
+	e := s.Tx(ctx, func(t *Tx) error {
+		var e error
+		v, e = (&AuthTx{Tx: t, ctx: ctx, mainVersion: s.mainVersion}).VerifyAuditChain()
+		return e
+	})
 	return v, e
 }
 func (s *Store) PruneAudit(ctx context.Context, before time.Time) error {
@@ -236,6 +240,10 @@ func (t *AuthTx) ListAudit(f audit.Filter, p Page) ([]audit.Event, int, error) {
 func (s *Store) ListAudit(ctx context.Context, f audit.Filter, p Page) ([]audit.Event, int, error) {
 	var v []audit.Event
 	var n int
-	e := s.Tx(ctx, func(t *Tx) error { var e error; v, n, e = (&AuthTx{t, ctx}).ListAudit(f, p); return e })
+	e := s.Tx(ctx, func(t *Tx) error {
+		var e error
+		v, n, e = (&AuthTx{Tx: t, ctx: ctx, mainVersion: s.mainVersion}).ListAudit(f, p)
+		return e
+	})
 	return v, n, e
 }

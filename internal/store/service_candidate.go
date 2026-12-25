@@ -73,6 +73,9 @@ func candidateProofBinding(rec candidateRecord, scope, revision string, obs Serv
 // candidateRecord reads only public metadata; malformed or misbound rows may
 // not become a signing or promotion target. The current row stays independent.
 func (t *AuthTx) candidateRecord(id int64) (HostKeyTarget, candidateRecord, error) {
+	if t.mainVersion != mainSchemaVersion {
+		return HostKeyTarget{}, candidateRecord{}, ErrInventoryConflict
+	}
 	row, e := t.InventoryHostKeyTarget(id)
 	var rec candidateRecord
 	if e != nil {
@@ -256,6 +259,13 @@ func (t *AuthTx) BeginCandidateProof(id int64, want CandidateExpectation) (strin
 	return attempt, nil
 }
 func (t *AuthTx) ClearCandidateProof(id int64) error {
+	enabled, e := t.candidateStorageEnabled()
+	if e != nil {
+		return e
+	}
+	if !enabled {
+		return nil
+	}
 	if e := t.exec("UPDATE server_credential_candidate SET proof_outcome='',proof_checked_at='',proof_binding='',proof_revision='' WHERE server_id=?", id); e != nil {
 		return e
 	}

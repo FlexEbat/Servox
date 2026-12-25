@@ -117,9 +117,10 @@ func markKnownServiceKeyTarget(ctx context.Context, id int64, op string) {
 		v.record.EntityID = id
 		v.record.ServerID = id
 		action := strings.TrimPrefix(op, "servers.service-key.")
-		if action == "get" {
+		switch action {
+		case "get":
 			action = "read"
-		} else if action == "candidate_get" {
+		case "candidate_get":
 			action = "candidate_read"
 		}
 		v.record.Action = "server.service_key_" + action
