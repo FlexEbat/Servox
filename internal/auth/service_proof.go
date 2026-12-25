@@ -70,8 +70,17 @@ func proofInput(in Input) (string, string, string, error) {
 // its pinned literal target. No remote installation, channel or session is
 // retained. Only the local signing computation runs in a short transaction.
 func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, input func() (Input, error)) (Result, error) {
+	return s.verifyServiceProof(ctx, session, input, serviceProofOp)
+}
+
+func (s *Service) VerifyServiceCandidateProof(ctx context.Context, session string, input func() (Input, error)) (Result, error) {
+	return s.verifyServiceProof(ctx, session, input, candidateProofOp)
+}
+
+func (s *Service) verifyServiceProof(ctx context.Context, session string, input func() (Input, error), op string) (Result, error) {
+	isCandidate := op == candidateProofOp
 	var out Result
-	if e := s.authorized(ctx, session, serviceProofOp, nil); e != nil {
+	if e := s.authorized(ctx, session, op, nil); e != nil {
 		return out, e
 	}
 	in, inputErr := input()
@@ -79,9 +88,10 @@ func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, inp
 	var revision, fingerprint string
 	var target inspectionEndpoint
 	var pin sshx.HostKey
-	var public, createdAt string
+	var public, createdAt, scope string
+	var wanted store.CandidateExpectation
 	var known bool
-	e := s.authorized(ctx, session, serviceProofOp, func(t *store.AuthTx, a access) error {
+	e := s.authorized(ctx, session, op, func(t *store.AuthTx, a access) error {
 		var valid bool
 		id, valid = validate.ParseID(in.ID)
 		if !valid {
@@ -95,26 +105,51 @@ func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, inp
 		if inputErr != nil {
 			return inputErr
 		}
-		var name string
-		revision, name, fingerprint, e = proofInput(in)
-		if e != nil {
-			return e
-		}
 		var row store.HostKeyTarget
-		var draft store.ServiceKeyDraft
-		target, row, draft, e = s.serviceProofTarget(t, id, revision, fingerprint, nil)
-		if e != nil {
-			return e
-		}
-		if row.Name != name {
-			return store.ErrInventoryConfirmation
+		started := "server.service_key_verify_started"
+		if isCandidate {
+			wanted, e = candidateInput(in, true)
+			if e != nil {
+				return e
+			}
+			revision, fingerprint = wanted.Revision, wanted.CandidateFingerprint
+			target, row, scope, e = s.candidateScope(t, a, id, revision, nil)
+			if e != nil {
+				return e
+			}
+			_, candidate, err := t.CandidateProofTarget(id, wanted)
+			if err != nil {
+				return err
+			}
+			public, createdAt = candidate.PublicKey, candidate.CreatedAt
+			wanted.CurrentCreatedAt, wanted.CandidateCreatedAt = candidate.CurrentCreatedAt, candidate.CreatedAt
+			// A new explicit attempt retires any earlier promotion proof before
+			// contacting the peer, even if the attempt later fails or disconnects.
+			if e = t.ClearCandidateProof(id); e != nil {
+				return e
+			}
+			started = "server.service_key_candidate_verify_started"
+		} else {
+			var name string
+			revision, name, fingerprint, e = proofInput(in)
+			if e != nil {
+				return e
+			}
+			var draft store.ServiceKeyDraft
+			target, row, draft, e = s.serviceProofTarget(t, id, revision, fingerprint, nil)
+			if e != nil {
+				return e
+			}
+			if row.Name != name {
+				return store.ErrInventoryConfirmation
+			}
+			public, createdAt = draft.PublicKey, draft.CreatedAt
 		}
 		pin = sshx.HostKey{Fingerprint: row.Pin.Fingerprint, KeyType: row.Pin.KeyType}
-		public, createdAt = draft.PublicKey, draft.CreatedAt
 		if e = t.TouchSession(a.s.ID, a.now); e != nil {
 			return e
 		}
-		return s.event(t, withTarget(ctx, "server", id), "server.service_key_verify_started", "ok", 0)
+		return s.event(t, withTarget(ctx, "server", id), started, "ok", 0)
 	})
 	if known {
 		markKnownHostKeyTarget(ctx, id, e == nil)
@@ -127,7 +162,18 @@ func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, inp
 	defer cancel()
 	var preflight error
 	var signed bool
-	checkDraft := func(t *store.AuthTx) error {
+	checkDraft := func(t *store.AuthTx, a access) error {
+		if isCandidate {
+			_, _, currentScope, e := s.candidateScope(t, a, id, revision, &target)
+			if e != nil {
+				return e
+			}
+			if currentScope != scope {
+				return store.ErrInventoryConflict
+			}
+			_, _, e = t.CandidateProofTarget(id, wanted)
+			return e
+		}
 		_, _, draft, e := s.serviceProofTarget(t, id, revision, fingerprint, &target)
 		if e != nil {
 			return e
@@ -138,8 +184,8 @@ func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, inp
 		return nil
 	}
 	check := func(c context.Context) error {
-		preflight = s.authorized(c, session, serviceProofOp, func(t *store.AuthTx, _ access) error {
-			return checkDraft(t)
+		preflight = s.authorized(c, session, op, func(t *store.AuthTx, a access) error {
+			return checkDraft(t, a)
 		})
 		return preflight
 	}
@@ -147,9 +193,12 @@ func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, inp
 		return out, e
 	}
 	proofErr := inspector.VerifyServiceKey(ioCtx, target.Address, pin, public, check, func(c context.Context, sign func(secrets.Secret) error) error {
-		preflight = s.authorized(c, session, serviceProofOp, func(t *store.AuthTx, _ access) error {
-			if e := checkDraft(t); e != nil {
+		preflight = s.authorized(c, session, op, func(t *store.AuthTx, a access) error {
+			if e := checkDraft(t, a); e != nil {
 				return e
+			}
+			if isCandidate {
+				return t.WithCandidateProofSeed(id, wanted, s.key, sign)
 			}
 			return t.WithServiceProofSeed(id, revision, fingerprint, s.key, sign)
 		})
@@ -163,8 +212,8 @@ func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, inp
 		proofErr = sshx.ErrAccessRejected
 	}
 	var rejected error
-	e = s.authorized(ctx, session, serviceProofOp, func(t *store.AuthTx, a access) error {
-		if e := checkDraft(t); e != nil {
+	e = s.authorized(ctx, session, op, func(t *store.AuthTx, a access) error {
+		if e := checkDraft(t, a); e != nil {
 			return e
 		}
 		switch {
@@ -185,11 +234,22 @@ func (s *Service) VerifyServiceKeyProof(ctx context.Context, session string, inp
 		case proofErr != nil && !errors.Is(proofErr, sshx.ErrAccessRejected):
 			return inspectionFailure(proofErr)
 		}
-		v, e := t.RecordServiceProof(id, revision, fingerprint, inspector.ServiceProofAccount(), proofErr == nil, a.now)
-		if e != nil {
-			return e
+		if isCandidate {
+			if e := t.RecordCandidateProof(id, wanted, scope, proofErr == nil, a.now); e != nil {
+				return e
+			}
+			v, e := t.ServiceCandidate(id, scope, a.now)
+			if e != nil {
+				return e
+			}
+			out.Data = v
+		} else {
+			v, e := t.RecordServiceProof(id, revision, fingerprint, inspector.ServiceProofAccount(), proofErr == nil, a.now)
+			if e != nil {
+				return e
+			}
+			out.Data = v
 		}
-		out.Data = v
 		result := "ok"
 		if proofErr != nil {
 			result = "error"

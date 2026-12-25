@@ -5,6 +5,12 @@
   import FormField from "../../lib/ui/FormField.svelte";
   import Input from "../../lib/ui/Input.svelte";
   import ConfirmStep from "../ConfirmStep.svelte";
+  import Candidate from "./Candidate.svelte";
+  import {
+    candidateBound,
+    type CandidateDraft,
+    type CandidateAction,
+  } from "./candidate-data";
   import { api, APIError } from "../../lib/api";
   import { tr, displayTime } from "../identity/model";
   import { endpointRevision } from "./detail-data";
@@ -28,11 +34,14 @@
     fresh,
     notice,
     initialDraft,
+    initialCandidate,
+    candidateNotice,
     invalidate,
     renew,
     refresh,
     changed,
     proofCompleted,
+    candidateCompleted,
     stale,
   }: {
     item: Server;
@@ -40,6 +49,8 @@
     fresh: string;
     notice: TextKey | null;
     initialDraft: ServiceDraft | null;
+    initialCandidate: CandidateDraft | null;
+    candidateNotice: TextKey | null;
     invalidate: () => void;
     renew: () => Promise<void>;
     refresh: () => Promise<void>;
@@ -49,6 +60,14 @@
       shown: string,
       card: Server,
       value: ServiceDraft,
+    ) => void;
+    candidateCompleted: (
+      id: string,
+      shown: string,
+      card: Server,
+      newCurrent: ServiceDraft,
+      newCandidate: CandidateDraft,
+      action: CandidateAction,
     ) => void;
     stale: (id: string, shown: string, reason: TextKey) => void;
   } = $props();
@@ -60,7 +79,10 @@
     typedName = $state(""),
     typedFingerprint = $state(""),
     loadButton = $state<HTMLButtonElement>(),
-    guide = $state<HTMLElement>();
+    guide = $state<HTMLElement>(),
+    candidateSeed = $state<CandidateDraft | null>(null),
+    candidatePresent = $state<CandidateDraft["state"] | null>(null),
+    candidateBusy = $state(false);
   let active: AbortController | undefined,
     revision = 0,
     live = false,
@@ -96,9 +118,12 @@
   let canCreate = $derived(
     allowed && draft?.state === "absent" && item.status !== "host_key_mismatch",
   );
-  let canDiscard = $derived(allowed && draft?.state === "local_only");
+  let canDiscard = $derived(
+    allowed && draft?.state === "local_only" && candidatePresent !== "local_only",
+  );
   let canVerify = $derived(
-    canDiscard &&
+    allowed &&
+      draft?.state === "local_only" &&
       draft?.proof_available === true &&
       (item.status === "unknown" || item.status === "offline"),
   );
@@ -120,6 +145,9 @@
     active?.abort();
     active = undefined;
     draft = null;
+    candidateSeed = null;
+    candidatePresent = null;
+    candidateBusy = false;
     action = null;
     typedName = "";
     typedFingerprint = "";
@@ -136,6 +164,12 @@
       initialDraft.endpoint_revision === shown
     ) {
       draft = initialDraft;
+      if (
+        initialCandidate &&
+        secure &&
+        candidateBound(initialCandidate, initialDraft, shown)
+      )
+        candidateSeed = initialCandidate;
       mode = "ready";
     }
     const hide = () => {
@@ -189,6 +223,7 @@
       !live ||
       !eligible ||
       busy ||
+      candidateBusy ||
       mode === "loading" ||
       action ||
       !requireDigest()
@@ -248,7 +283,14 @@
     typedFingerprint = "";
   }
   async function begin(kind: ServiceAction) {
-    if (!live || busy || action || mode !== "ready" || !actionAllowed(kind))
+    if (
+      !live ||
+      busy ||
+      candidateBusy ||
+      action ||
+      mode !== "ready" ||
+      !actionAllowed(kind)
+    )
       return;
     if (!(Date.parse(fresh) > Date.now())) {
       await step();
@@ -260,7 +302,15 @@
     action = kind;
   }
   async function submit() {
-    if (!live || busy || !action || !pending || !actionAllowed(action)) return;
+    if (
+      !live ||
+      busy ||
+      candidateBusy ||
+      !action ||
+      !pending ||
+      !actionAllowed(action)
+    )
+      return;
     if (!(Date.parse(fresh) > Date.now())) {
       await step();
       return;
@@ -364,6 +414,7 @@
     }
   }
 </script>
+<div class="identity-stack">
 <Card title={tr('serviceTitle')} busy={mode==='loading'||busy}>
 <p>{tr('serviceIntro')}</p>
 {#if !digestAvailable}<p>{tr(digestHint)}</p>{:else}
@@ -378,16 +429,17 @@
 {#if draft}
 {#if draft.state==='absent'}<p>{tr('serviceAbsent')}</p>
 {:else}<p>{tr('serviceLocal')}</p><dl class="identity-facts"><div class="identity-wide"><dt>{tr('servicePublic')}</dt><dd><code>{draft.public_key}</code></dd></div><div class="identity-wide"><dt>{tr('serviceFingerprint')}</dt><dd><code>{draft.fingerprint}</code></dd></div><div><dt>{tr('serviceCreatedAt')}</dt><dd><time datetime={draft.created_at}>{draft.created_at}</time></dd></div></dl><p>{tr('serviceDiscardHint')}</p>
+{#if secure}<p>{tr(candidatePresent==='local_only'?'candidateRemovalBlocked':'candidateRemovalHint')}</p>{/if}
 {#if draft.last_proof && draft.endpoint_revision===shown && !busy && (item.status==='unknown'||item.status==='offline')}
 <dl class="identity-facts"><div class="identity-wide"><dt>{tr('serviceProofTitle')}</dt><dd><span role="status">{tr(draft.last_proof.outcome==='verified'?'serviceProofAccepted':'serviceProofUnconfirmed')} <time datetime={draft.last_proof.checked_at} title={draft.last_proof.checked_at}>{displayTime(draft.last_proof.checked_at,me.user.locale,me.user.timezone)}</time></span></dd></div></dl><p>{tr('serviceProofHistory')}</p>
 {/if}
 {#if !draft.proof_available&&item.status!=='host_key_mismatch'}<p>{tr('serviceVerifyUnavailable')}</p>{/if}
 {/if}
 {/if}
-<div class="identity-actions"><button type="button" class="secondary" bind:this={loadButton} disabled={busy||!!action} onclick={()=>void load()}>{tr('serviceLoad')}</button>
-{#if canCreate}<button type="button" disabled={busy} onclick={()=>void begin('issue')}>{tr('serviceCreate')}</button>{/if}
-{#if canVerify}<button type="button" disabled={busy} onclick={()=>void begin('verify')}>{tr('serviceVerify')}</button>{/if}
-{#if canDiscard}<button type="button" class="danger-outline" disabled={busy} onclick={()=>void begin('discard')}>{tr('serviceDiscard')}</button>{/if}</div>
+<div class="identity-actions"><button type="button" class="secondary" bind:this={loadButton} disabled={busy||candidateBusy||!!action} onclick={()=>void load()}>{tr('serviceLoad')}</button>
+{#if canCreate}<button type="button" disabled={busy||candidateBusy} onclick={()=>void begin('issue')}>{tr('serviceCreate')}</button>{/if}
+{#if canVerify}<button type="button" disabled={busy||candidateBusy} onclick={()=>void begin('verify')}>{tr('serviceVerify')}</button>{/if}
+{#if canDiscard}<button type="button" class="danger-outline" disabled={busy||candidateBusy} onclick={()=>void begin('discard')}>{tr('serviceDiscard')}</button>{/if}</div>
 <Modal open={!!action} title={tr(action==='verify'?'serviceVerify':action==='discard'?'serviceDiscard':'serviceCreate')} {busy} closeLabel={tr('cancel')} onclose={cancel}>
 {#if action}<p>{tr(action==='verify'?'serviceVerifyHint':action==='discard'?'serviceDiscardHint':'serviceCreateHint')}</p><p><strong>{item.name}</strong></p>
 {#if action==='verify'}<dl class="identity-facts"><div><dt>{tr('invHost')}</dt><dd><code>{item.host}</code></dd></div><div><dt>{tr('invPort')}</dt><dd>{item.port}</dd></div><div class="identity-wide"><dt>{tr('serviceProofPin')}</dt><dd><code>{item.host_key?.fingerprint}</code></dd></div></dl>{/if}
@@ -398,3 +450,9 @@
 {/if}
 {/if}
 </Card>
+{#if draft?.state==='local_only'&&allowed}
+<Candidate {item} {me} {fresh} current={draft} initial={candidateSeed} notice={candidateNotice}
+disabled={busy||!!action||mode!=='ready'} onstep={step} onbusy={value=>candidateBusy=value}
+onstate={value=>candidatePresent=value} {stale} completed={candidateCompleted}/>
+{/if}
+</div>

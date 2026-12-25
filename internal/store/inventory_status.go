@@ -53,6 +53,9 @@ func (t *AuthTx) observeLocalState(id int64, row HostKeyTarget, event localObser
 		return false, nil
 	}
 	if event == identityMismatch {
+		if e := t.ClearCandidateProof(id); e != nil {
+			return false, e
+		}
 		if e := t.exec("DELETE FROM meta WHERE key IN (?,?)", factsMarker(id), serviceProofMarker(id)); e != nil {
 			return false, e
 		}

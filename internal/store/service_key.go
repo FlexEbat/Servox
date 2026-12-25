@@ -146,7 +146,7 @@ func (t *AuthTx) IssueServiceKeyDraft(id int64, revision, name string, key secre
 
 func (t *AuthTx) insertServiceKeyDraft(id int64, public, sealed, updated string) (ServiceKeyDraft, error) {
 	var duplicate bool
-	e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server_credential WHERE public_key=?)", public).Scan(&duplicate)
+	e := t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server_credential WHERE public_key=?1 UNION ALL SELECT 1 FROM server_credential_candidate WHERE public_key=?1)", public).Scan(&duplicate)
 	if e != nil {
 		return ServiceKeyDraft{}, e
 	}
@@ -173,6 +173,13 @@ func (t *AuthTx) DiscardServiceKeyDraft(id int64, revision, name, fingerprint st
 		return ServiceKeyDraft{}, e
 	}
 	if !row.HasDraft || out.Fingerprint != fingerprint {
+		return ServiceKeyDraft{}, ErrInventoryConflict
+	}
+	var candidate bool
+	if e = t.db.QueryRowContext(t.ctx, "SELECT EXISTS(SELECT 1 FROM server_credential_candidate WHERE server_id=?)", id).Scan(&candidate); e != nil {
+		return ServiceKeyDraft{}, e
+	}
+	if candidate {
 		return ServiceKeyDraft{}, ErrInventoryConflict
 	}
 	if e = t.exec("DELETE FROM server_credential WHERE server_id=?", id); e != nil {

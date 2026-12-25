@@ -208,7 +208,7 @@ func middleware(o Options, next http.Handler) http.Handler {
 		if credentialInput {
 			bodyLimit = min(bodyLimit, maxAccessBody)
 		}
-		if known && rt.op == "servers.service-key.verify" {
+		if known && (rt.op == "servers.service-key.verify" || strings.HasPrefix(rt.op, "servers.service-key.candidate_")) {
 			bodyLimit = min(bodyLimit, maxServiceProofBody)
 		}
 		if known && rt.op == "servers.maintenance.bulk" {

@@ -60,20 +60,21 @@ func MapError(e error) *Fault {
 }
 
 type Service struct {
-	guard       outbound
-	hostKeys    hostKeyInspector
-	hostNames   hostNamePolicy
-	redirectURI string
-	db          *store.Store
-	key         secrets.Secret
-	now         func() time.Time
-	dummy       string
+	candidateGeneration string
+	guard               outbound
+	hostKeys            hostKeyInspector
+	hostNames           hostNamePolicy
+	redirectURI         string
+	db                  *store.Store
+	key                 secrets.Secret
+	now                 func() time.Time
+	dummy               string
 }
 
 var defaultDummy = sync.OnceValue(func() string { return hashPassword(token(), policy) })
 
 func New(db *store.Store, key secrets.Secret) *Service {
-	return &Service{db: db, key: key, now: time.Now, dummy: defaultDummy(), hostKeys: sshx.NewInspector(nil)}
+	return &Service{candidateGeneration: token(), db: db, key: key, now: time.Now, dummy: defaultDummy(), hostKeys: sshx.NewInspector(nil)}
 }
 
 type Client struct{ IP, Agent string }
