@@ -43,7 +43,7 @@ type proofPeer struct {
 // S4.12's two independent server credentials are exercised through the real
 // HTTP handler with synthetic TLS requests, real SQLite sealed seeds and real SSH signed userauth. Each
 // exclusively synthetic loopback peer accepts only its own public key.
-func TestServiceProofTwoCardsActualPanelHandler(t *testing.T) {
+func TestS4_12ServiceProofTwoCardsActualPanelHandler(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	db, e := store.Open(dir)
 	if e != nil {

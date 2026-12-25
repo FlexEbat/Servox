@@ -76,11 +76,11 @@ inventory-check: web-build
 	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow TestHostKeyHTTPDefaultDenyAndRoleChecks TestHostKeyHTTPAllowedFixtureDoesNotExposePeerOrChangeCard TestHostKeyTrustAndVerifyHTTPDefaultDeny TestVerifiedAccessRequiresActualTLSAndBoundedBody TestInventoryServiceKeyHTTPRoleTLSAndProjection TestInventoryBulkMaintenanceHTTPAtomicRolesAndRevision TestInventoryBulkMaintenanceBodyBound TestRecordedFactsHTTPDefaultDenyAndIngress TestServiceProofHTTPDefaultDenyExactFields TestServiceProofPhysicalIngressBound; do \
 	  printf '%s\n' "$$tests" | grep -Fxq "$$test" || { echo "Missing inventory check: $$test" >&2; exit 1; }; \
 	done
-	@set -eu; tests=$$($(GO) test -list '^(TestS4_2SignedHostKeyList|TestHostKeyInspectionStopsBeforeAuthentication|TestVerifiedAccessActualPanelHandler|TestVerifiedAccessNeverAuthenticatesOnPinMismatch|TestServiceProofTwoCardsActualPanelHandler|TestServiceProofOnePinnedAuthenticationOnly|TestServiceProofSignerOneSignatureAndShortSeedRefusal)$$' ./internal/sshx); \
-	  for test in TestS4_2SignedHostKeyList TestHostKeyInspectionStopsBeforeAuthentication TestVerifiedAccessActualPanelHandler TestVerifiedAccessNeverAuthenticatesOnPinMismatch TestServiceProofTwoCardsActualPanelHandler TestServiceProofOnePinnedAuthenticationOnly TestServiceProofSignerOneSignatureAndShortSeedRefusal; do \
+	@set -eu; tests=$$($(GO) test -list '^(TestS4_2SignedHostKeyList|TestHostKeyInspectionStopsBeforeAuthentication|TestVerifiedAccessActualPanelHandler|TestVerifiedAccessNeverAuthenticatesOnPinMismatch|TestS4_12ServiceProofTwoCardsActualPanelHandler|TestServiceProofOnePinnedAuthenticationOnly|TestServiceProofSignerOneSignatureAndShortSeedRefusal)$$' ./internal/sshx); \
+	  for test in TestS4_2SignedHostKeyList TestHostKeyInspectionStopsBeforeAuthentication TestVerifiedAccessActualPanelHandler TestVerifiedAccessNeverAuthenticatesOnPinMismatch TestS4_12ServiceProofTwoCardsActualPanelHandler TestServiceProofOnePinnedAuthenticationOnly TestServiceProofSignerOneSignatureAndShortSeedRefusal; do \
 	  printf '%s\n' "$$tests" | grep -Fxq "$$test" || { echo "Missing SSH boundary check: $$test" >&2; exit 1; }; \
 	done
-	$(GO) test -race -count=1 -run '^(TestS4_(1|2|11)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog|TestHostKey|TestMembershipAndCIDR|TestRecordedFacts|TestEndpointRevision|TestVerifiedAccess|TestServiceProof)' ./internal/validate ./internal/config ./internal/sshx ./internal/store ./internal/auth ./internal/httpapi
+	$(GO) test -race -count=1 -run '^(TestS4_(1|2|11|12)[A-Z]|TestLocalInventory|TestInventory|TestUnknownCatalog|TestHostKey|TestMembershipAndCIDR|TestRecordedFacts|TestEndpointRevision|TestVerifiedAccess|TestServiceProof)' ./internal/validate ./internal/config ./internal/sshx ./internal/store ./internal/auth ./internal/httpapi
 
 gate-stage: fmt lint types docs criteria-stage cov
 
