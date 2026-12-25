@@ -13,6 +13,7 @@ import (
 
 var refusal = map[string]string{
 	"finish-claimed-flow":      "CREATE TRIGGER refusal BEFORE DELETE ON meta WHEN OLD.key GLOB 'oidc.flow.claimed.*' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
+	"bulk-audit-second":        "CREATE TRIGGER refusal BEFORE INSERT ON audit_event WHEN NEW.action='server.maintenance_bulk' AND NEW.server_id=2 BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"audit-write":              "CREATE TRIGGER refusal BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"create-user":              "CREATE TRIGGER refusal BEFORE INSERT ON user BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"save-login":               "CREATE TRIGGER refusal BEFORE UPDATE OF last_login_at ON user BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",

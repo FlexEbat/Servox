@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"time"
 
 	"servox/internal/store"
 	"servox/internal/validate"
@@ -14,7 +15,7 @@ func InventoryRole(op string) store.Role {
 	switch op {
 	case "groups.list", "tags.list", "servers.list", "servers.get":
 		return store.RoleViewer
-	case "servers.maintenance":
+	case "servers.maintenance", "servers.maintenance.bulk":
 		return store.RoleOperator
 	case "groups.create", "groups.patch", "groups.delete", "servers.create", "servers.patch", "servers.forget", "servers.hostkey", "servers.hostkey.accept", "servers.access.verify", "servers.service-key.get", "servers.service-key.issue", "servers.service-key.discard":
 		return store.RoleAdmin
@@ -93,22 +94,30 @@ func inventory(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 		out.inventoryTarget = rec.ID
 		return out, e
 	case "servers.maintenance":
-		raw, ok := in.Identity["until"]
-		if !ok {
-			return out, validation("until_invalid", "until")
-		}
-		var input *string
-		if json.Unmarshal(raw, &input) != nil {
-			return out, validation("until_invalid", "until")
-		}
-		until, c := validate.Maintenance(input, a.now)
-		if c != "" {
-			return out, validation(c, "until")
+		until, e := maintenanceDeadline(in.Identity, a.now)
+		if e != nil {
+			return out, e
 		}
 		rec, e := t.SetInventoryMaintenance(id, until, a.now)
 		out.Data = rec
 		out.inventoryTarget = rec.ID
 		return out, e
+	case "servers.maintenance.bulk":
+		until, e := maintenanceDeadline(in.Identity, a.now)
+		if e != nil {
+			return out, e
+		}
+		items, e := t.SetInventoryMaintenanceBatch(in.MaintenanceTargets, until, a.now)
+		if e != nil {
+			return out, e
+		}
+		out.inventoryTargets = make([]int64, 0, len(items))
+		for _, v := range items {
+			out.inventoryTargets = append(out.inventoryTargets, v.ID)
+		}
+		out.Data = map[string]any{"items": items, "total": len(items)}
+		return out, nil
+
 	case "servers.forget":
 		mode, ok := field(in.Identity, "mode", "")
 		if !ok || mode != "forget" {
@@ -123,6 +132,21 @@ func inventory(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 	default:
 		return out, store.ErrInventoryNotFound
 	}
+}
+func maintenanceDeadline(fields map[string]json.RawMessage, now time.Time) (string, error) {
+	raw, ok := fields["until"]
+	if !ok {
+		return "", validation("until_invalid", "until")
+	}
+	var input *string
+	if json.Unmarshal(raw, &input) != nil {
+		return "", validation("until_invalid", "until")
+	}
+	until, c := validate.Maintenance(input, now)
+	if c != "" {
+		return "", validation(c, "until")
+	}
+	return until, nil
 }
 func inventoryMetadata(fields map[string]json.RawMessage, base store.InventoryServer) (validate.ServerInput, *int64, error) {
 	m := base.ServerInput

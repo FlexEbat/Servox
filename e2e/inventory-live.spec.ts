@@ -308,6 +308,135 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     expect(retained.status).toBe("unknown");
     const catalog = await (await browser.get(api + "servers")).json();
     expect(catalog.total).toBe(1);
+
+    // One explicit page-scoped maintenance batch is also purely local.
+    // The test uses the real private panel/SQLite, no mocked API or host I/O.
+    const extraName = "Вторая локальная карточка";
+    const extraResponse = await browser.post(api + "servers", {
+      headers,
+      data: { name: extraName, host: "second.example.invalid", port: 2222 },
+    });
+    expect(extraResponse.status()).toBe(201);
+    const extra = await extraResponse.json();
+    const names = ["Локальный мастер", extraName];
+    const ids = [wizard.id, extra.id];
+    const readCards = async () =>
+      Promise.all(
+        ids.map(async (id) => {
+          const r = await browser.get(api + "servers/" + id);
+          expect(r.status()).toBe(200);
+          return r.json();
+        }),
+      );
+    const openBatch = async () => {
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+        "Каталог серверов",
+      );
+      for (const name of names)
+        await page
+          .getByRole("checkbox", {
+            name: "Выбрать карточку «" + name + "»",
+            exact: true,
+          })
+          .check();
+      await page
+        .getByRole("button", {
+          name: "Изменить обслуживание выбранных",
+          exact: true,
+        })
+        .click();
+      const dlg = page.getByRole("dialog", {
+        name: "Обслуживание выбранных карточек",
+        exact: true,
+      });
+      for (const name of names)
+        await expect(dlg.getByText(name, { exact: true })).toBeVisible();
+      return dlg;
+    };
+    const submitBatch = async (dlg: ReturnType<typeof page.getByRole>) => {
+      const response = page.waitForResponse(
+        (r) =>
+          r.url() === api + "servers/maintenance" &&
+          r.request().method() === "PUT",
+      );
+      await dlg
+        .getByRole("button", { name: "Применить к выбранным", exact: true })
+        .click();
+      return response;
+    };
+    await page.goto(srv.origin + "/servers");
+    const initial = await readCards();
+    const dialog = await openBatch();
+    await dialog
+      .getByLabel("Действие с периодом", { exact: true })
+      .selectOption("set");
+    await dialog.getByLabel("Обслуживание до", { exact: true }).fill(local);
+    const batch = await submitBatch(dialog);
+    expect(batch.status()).toBe(200);
+    const targetBody = batch.request().postDataJSON();
+    expect(targetBody.targets).toHaveLength(2);
+    expect(targetBody.targets).toEqual(
+      expect.arrayContaining(
+        initial.map((v) => ({
+          server_id: v.id,
+          endpoint_revision: v.endpoint_revision,
+        })),
+      ),
+    );
+    expect(Date.parse(targetBody.until)).toBe(
+      Date.parse(new Date(local).toISOString()),
+    );
+    await expect(dialog).toBeHidden();
+    const afterSet = await readCards();
+    for (const row of afterSet) {
+      expect(Date.parse(row.maintenance_until)).toBe(
+        Date.parse(targetBody.until),
+      );
+      expect(row.status).toBe("unknown");
+      expect(row.host_key).toEqual({
+        fingerprint: "",
+        key_type: "",
+        pinned_at: "",
+      });
+    }
+    const staleDialog = await openBatch();
+    await staleDialog
+      .getByLabel("Действие с периодом", { exact: true })
+      .selectOption("clear");
+    const separatelyChanged = await browser.put(
+      api + "servers/" + extra.id + "/maintenance",
+      {
+        headers,
+        data: { until: new Date(Date.now() + 48 * 3600 * 1000).toISOString() },
+      },
+    );
+    expect(separatelyChanged.status()).toBe(200);
+    const beforeStale = await readCards();
+    const staleBatch = await submitBatch(staleDialog);
+    expect(staleBatch.status()).toBe(409);
+    expect((await staleBatch.json()).error.code).toBe("conflict_state");
+    const afterStale = await readCards();
+    expect(
+      afterStale.map((v) => [v.maintenance_until, v.endpoint_revision]),
+    ).toEqual(
+      beforeStale.map((v) => [v.maintenance_until, v.endpoint_revision]),
+    );
+    await expect(staleDialog).toBeHidden();
+    await page
+      .getByRole("button", { name: "Обновить каталог", exact: true })
+      .click();
+    const clearDialog = await openBatch();
+    await clearDialog
+      .getByLabel("Действие с периодом", { exact: true })
+      .selectOption("clear");
+    const clearBatch = await submitBatch(clearDialog);
+    expect(clearBatch.status()).toBe(200);
+    expect(clearBatch.request().postDataJSON().until).toBeNull();
+    await expect(clearDialog).toBeHidden();
+    for (const row of await readCards()) {
+      expect(row.maintenance_until).toBeNull();
+      expect(row.status).toBe("unknown");
+    }
     expect(inspections).toBe(3);
     expect(foreign).toBe(0);
   } finally {

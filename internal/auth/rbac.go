@@ -14,6 +14,8 @@ import (
 )
 
 type Input struct {
+	MaintenanceTargets []store.MaintenanceTarget `json:"-"`
+
 	InventoryFilter store.InventoryFilter      `json:"-"`
 	Identity        map[string]json.RawMessage `json:"-"`
 	Filter          audit.Filter               `json:"-"`
@@ -162,7 +164,15 @@ func (s *Service) Protected(ctx context.Context, raw, op string, input func() (I
 		}
 		result, e = s.perform(t, a, op, in)
 		if e == nil {
-			e = s.event(t, withTarget(withUserTarget(ctx, result.targetUserID), "", result.inventoryTarget), "", "ok", 0)
+			if len(result.inventoryTargets) != 0 {
+				for _, id := range result.inventoryTargets {
+					if e = s.event(t, withTarget(ctx, "server", id), "", "ok", 0); e != nil {
+						break
+					}
+				}
+			} else {
+				e = s.event(t, withTarget(withUserTarget(ctx, result.targetUserID), "", result.inventoryTarget), "", "ok", 0)
+			}
 		}
 		if sensitive {
 			if e == nil {

@@ -104,6 +104,7 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 		{"PATCH", "servers/999", admin, 400},
 		{"DELETE", "servers/999", admin, 403},
 		{"PUT", "servers/999/maintenance", operator, 400},
+		{"PUT", "servers/maintenance", operator, 400},
 		{"POST", "servers/hostkey-scan", admin, 403},
 		{"POST", "servers/999/hostkey/accept", admin, 403},
 		{"POST", "servers/999/verify-access", admin, 403},

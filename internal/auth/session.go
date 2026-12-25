@@ -78,7 +78,8 @@ func New(db *store.Store, key secrets.Secret) *Service {
 
 type Client struct{ IP, Agent string }
 type Result struct {
-	targetUserID, inventoryTarget    int64 // Trusted SQLite result for the successful audit entry only.
+	targetUserID, inventoryTarget    int64   // Trusted SQLite result for the successful audit entry only.
+	inventoryTargets                 []int64 // Trusted batch result for per-card success audits.
 	Data                             any
 	Session, Pre, TemporaryPassword  string `json:"-"`
 	Clear, ClearPre, PreserveSession bool

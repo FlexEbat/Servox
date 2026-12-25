@@ -286,6 +286,9 @@ func (t *AuthTx) SetInventoryMaintenance(id int64, until string, now time.Time) 
 	if e != nil {
 		return InventoryServer{}, e
 	}
+	return t.setInventoryMaintenance(id, row, until, now)
+}
+func (t *AuthTx) setInventoryMaintenance(id int64, row HostKeyTarget, until string, now time.Time) (InventoryServer, error) {
 	updated, e := nextInventoryTimestamp(row.UpdatedAt, now)
 	if e != nil {
 		return InventoryServer{}, e

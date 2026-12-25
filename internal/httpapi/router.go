@@ -208,6 +208,9 @@ func middleware(o Options, next http.Handler) http.Handler {
 		if credentialInput {
 			bodyLimit = min(bodyLimit, maxAccessBody)
 		}
+		if known && rt.op == "servers.maintenance.bulk" {
+			bodyLimit = min(bodyLimit, maxBulkMaintenanceBody)
+		}
 		if r.ContentLength > bodyLimit {
 			fail(http.StatusRequestEntityTooLarge, "body_too_large")
 			return

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,6 +22,7 @@ var inventoryRoutes = []route{
 	{"GET", "tags", "tags.list", "", ""},
 	{"GET", "servers", "servers.list", "", ""}, {"POST", "servers", "servers.create", serverFields, "server.create"}, {"GET", "servers/{id}", "servers.get", "", ""}, {"PATCH", "servers/{id}", "servers.patch", serverFields, "server.update"}, {"DELETE", "servers/{id}", "servers.forget", "mode confirm_name", "server.forget"},
 	{"PUT", "servers/{id}/maintenance", "servers.maintenance", "until", "server.maintenance"},
+	{"PUT", "servers/maintenance", "servers.maintenance.bulk", "targets until", "server.maintenance_bulk"},
 	{"POST", "servers/hostkey-scan", "servers.hostkey", "server_id endpoint_revision", "server.hostkey_check"},
 	{"POST", "servers/{id}/hostkey/accept", "servers.hostkey.accept", "endpoint_revision fingerprint key_type previous_fingerprint previous_key_type", "server.hostkey_accept"},
 	{"GET", "servers/{id}/service-key", "servers.service-key.get", "", ""},
@@ -97,12 +99,45 @@ func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {
 			return in, badField(field)
 		}
 	}
+	if e == nil && rt.op == "servers.maintenance.bulk" {
+		in.MaintenanceTargets, e = readMaintenanceTargets(in.Identity["targets"])
+	}
 	if e == nil && strings.HasSuffix(rt.op, ".patch") && len(in.Identity) == 0 {
 		return in, badField("")
 	}
 	return in, e
 }
 
+// The same closed-object parser enforces exact nested keys and duplicate
+// rejection before the second authorization transaction. No arbitrary ids
+// or raw fields are included in audit records.
+func readMaintenanceTargets(raw json.RawMessage) ([]store.MaintenanceTarget, error) {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil || len(entries) == 0 || len(entries) > store.InventoryMaintenanceBatchMax {
+		return nil, badField("targets")
+	}
+	out := make([]store.MaintenanceTarget, 0, len(entries))
+	seen := make(map[int64]bool, len(entries))
+	for _, entry := range entries {
+		fields, e := objectInput(bytes.NewReader(entry), "server_id endpoint_revision")
+		if e != nil || len(fields) != 2 {
+			return nil, badField("targets")
+		}
+		var rawID, revision string
+		if json.Unmarshal(fields["server_id"], &rawID) != nil || json.Unmarshal(fields["endpoint_revision"], &revision) != nil {
+			return nil, badField("targets")
+		}
+		id, ok := validate.ParseID(rawID)
+		if !ok || seen[id] || !validate.EndpointRevision(revision) {
+			return nil, badField("targets")
+		}
+		seen[id] = true
+		out = append(out, store.MaintenanceTarget{ID: id, Revision: revision})
+	}
+	return out, nil
+}
+
+const maxBulkMaintenanceBody = 4096
 const maxAccessBody = 32 * 1024
 
 // The middleware enforces min(global, maxAccessBody) at ingress. This path
