@@ -34,7 +34,7 @@ import (
 // Exercise the actual API handler, real SQLite and one real signed exchange
 // against exclusively generated loopback fixtures, without mocks of SSH.
 func TestVerifiedAccessActualPanelHandler(t *testing.T) {
-	for _, mode := range []string{"pin", "access", "wrong pin", "wrong password", "key list", "nonpreferred pin"} {
+	for _, mode := range []string{"pin", "access", "wrong pin", "wrong password", "transport interruption", "key list", "nonpreferred pin"} {
 		t.Run(mode, func(t *testing.T) {
 			l, e := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 			if e != nil {
@@ -66,8 +66,12 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 			}
 			const canary = "synthetic-handler-only-credential"
 			var passwordCalls, channels atomic.Int32
+			var closePeer func()
 			server := &ssh.ServerConfig{PasswordCallback: func(m ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 				passwordCalls.Add(1)
+				if mode == "transport interruption" {
+					closePeer()
+				}
 				if mode == "access" && m.User() == "fixture" && string(p) == canary {
 					return nil, nil
 				}
@@ -92,6 +96,7 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 					}
 					func() {
 						defer func() { _ = raw.Close() }()
+						closePeer = func() { _ = raw.Close() }
 						_ = raw.SetDeadline(time.Now().Add(4 * time.Second))
 						c, ch, req, e := ssh.NewServerConn(raw, server)
 						if e != nil {
@@ -191,7 +196,7 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 			switch mode {
 			case "wrong pin":
 				want = 409
-			case "wrong password":
+			case "wrong password", "transport interruption":
 				want = 502
 			}
 			if w.Code != want {
@@ -221,7 +226,7 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 				t.Fatal("unexpected SSH channel")
 			}
 			attempts := int32(0)
-			if mode == "access" || mode == "wrong password" {
+			if mode == "access" || mode == "wrong password" || mode == "transport interruption" {
 				attempts = 1
 			}
 			if passwordCalls.Load() != attempts {
@@ -230,6 +235,33 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 			events, _, e := db.ListAudit(t.Context(), audit.Filter{}, store.Page{Limit: 100})
 			if e != nil {
 				t.Fatal(e)
+			}
+			if mode == "access" || mode == "wrong password" || mode == "transport interruption" {
+				var terminal int
+				for _, item := range events {
+					if item.Action == "server.access_verify" {
+						terminal++
+						if item.EntityID != card.ID || item.ServerID != card.ID || (want == 502 && (item.Result != "error" || item.Details.Status != 502)) || (want == 200 && item.Result != "ok") {
+							t.Fatal("terminal audit was not fixed and bound to the committed card")
+						}
+					}
+				}
+				if terminal != 1 {
+					t.Fatal("expected exactly one committed terminal audit", terminal)
+				}
+				read := httptest.NewRequest("GET", "https://panel.invalid/api/v1/servers/"+strconv.FormatInt(card.ID, 10), nil)
+				read.Header.Set("X-Servox-Request", "1")
+				read.Header.Set("Cookie", "__Host-servox_session="+session)
+				reply := httptest.NewRecorder()
+				h.ServeHTTP(reply, read)
+				var detail store.InventoryDetail
+				expected := "unconfirmed"
+				if mode == "access" {
+					expected = "verified"
+				}
+				if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &detail) != nil || detail.Status != "unknown" || detail.LastAccessCheck.State != expected || detail.LastAccessCheck.At == "" || bytes.Contains(reply.Body.Bytes(), []byte(canary)) {
+					t.Fatal("detail HTTP route misreported stored access history")
+				}
 			}
 			encoded, e := json.Marshal(events)
 			if e != nil {
@@ -263,6 +295,20 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 					}
 				} else if got.Status != "unknown" || got.HostKey.Fingerprint != fingerprint {
 					t.Fatal("incorrect local trust state")
+				}
+				switch mode {
+				case "access":
+					if got.LastAccessCheck.State != "verified" || got.LastAccessCheck.At == "" {
+						t.Fatal("verified point-in-time observation missing")
+					}
+				case "wrong password", "transport interruption":
+					if got.LastAccessCheck.State != "unconfirmed" || got.LastAccessCheck.At == "" || got.Status != "unknown" {
+						t.Fatal("ambiguous failure mislabeled as confirmed refusal or availability")
+					}
+				default:
+					if got.LastAccessCheck != (store.AccessObservation{}) {
+						t.Fatal("non-authentication operation published access history")
+					}
 				}
 				return nil
 			})

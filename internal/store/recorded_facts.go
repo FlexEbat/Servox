@@ -19,6 +19,7 @@ type InventoryDetail struct {
 	EndpointRevision string                `json:"endpoint_revision"`
 	HostKey          HostKeyPin            `json:"host_key"`
 	JumpTopology     InventoryJumpTopology `json:"jump_topology"`
+	LastAccessCheck  AccessObservation     `json:"last_access_check"`
 }
 
 // endpointRevision binds an inspection to the exact committed record snapshot.
@@ -31,12 +32,12 @@ func endpointRevision(id int64, name, host string, port int, created, updated st
 }
 
 type HostKeyTarget struct {
-	Name, Status, UpdatedAt string
-	HasDraft                bool
-	Host                    string
-	Port                    int
-	Revision                string
-	Pin                     HostKeyPin
+	Name, Status, UpdatedAt, LastError string
+	HasDraft                           bool
+	Host                               string
+	Port                               int
+	Revision                           string
+	Pin                                HostKeyPin
 }
 
 // HostKeyPin contains public identity metadata only, never a private credential.

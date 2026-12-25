@@ -139,7 +139,7 @@ func (s *Service) VerifyServerAccess(ctx context.Context, session string, input 
 	creds.Secret.Wipe()
 	creds.Passphrase.Wipe()
 	var rejected error
-	e = s.authorized(ctx, session, op, func(t *store.AuthTx, _ access) error {
+	e = s.authorized(ctx, session, op, func(t *store.AuthTx, a access) error {
 		if _, _, e := s.inspectionTarget(t, id, revision, &target); e != nil {
 			return e
 		}
@@ -161,11 +161,15 @@ func (s *Service) VerifyServerAccess(ctx context.Context, session string, input 
 		case errors.Is(proofErr, sshx.ErrAccessLimited):
 			return &Fault{Status: 429, Code: "rate_limited", RetryAfter: 300}
 		case errors.Is(proofErr, sshx.ErrAccessRejected):
-			return deny(502, "auth_failed")
+			if e := t.RecordAccessOutcome(id, revision, false, a.now); e != nil {
+				return e
+			}
+			rejected = deny(502, "auth_failed")
+			return s.event(t, withTarget(ctx, "server", id), "", "error", 502)
 		case proofErr != nil:
 			return inspectionFailure(proofErr)
 		}
-		if _, e := t.ObserveHostKey(id, revision, pin.Fingerprint, pin.KeyType); e != nil {
+		if e := t.RecordAccessOutcome(id, revision, true, a.now); e != nil {
 			return e
 		}
 		return s.event(t, withTarget(ctx, "server", id), "", "ok", 0)
