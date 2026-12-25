@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,12 +45,16 @@ type ServiceCandidate struct {
 type CandidateExpectation struct {
 	Revision, Name, CurrentFingerprint, CandidateFingerprint string
 	// Captured by the server before a proof starts, never accepted from HTTP.
-	CurrentCreatedAt, CandidateCreatedAt string
+	CurrentCreatedAt, CandidateCreatedAt, Attempt string
 }
 type candidateRecord struct {
 	ServiceCandidate
-	binding, proofBinding, proofRevision string
-	observation                          ServiceProofObservation
+	binding, proofBinding, proofRevision, attempt string
+	observation                                   ServiceProofObservation
+}
+
+func candidateAttemptMarker(id int64) string {
+	return "inventory.candidate-attempt." + strconv.FormatInt(id, 10)
 }
 
 func bindingDigest(parts ...string) string {
@@ -81,9 +86,20 @@ func (t *AuthTx) candidateRecord(id int64) (HostKeyTarget, candidateRecord, erro
 		return row, rec, ErrInventoryConflict
 	}
 	rec.ServiceCandidate = ServiceCandidate{State: "absent", CurrentFingerprint: current.Fingerprint, CurrentCreatedAt: current.CreatedAt, EndpointRevision: row.Revision}
+	var found bool
+	rec.attempt, found, e = t.GetMeta(t.ctx, candidateAttemptMarker(id))
+	if e != nil {
+		return row, candidateRecord{}, e
+	}
+	if found && !validate.EndpointRevision(rec.attempt) {
+		return row, candidateRecord{}, ErrInventoryConflict
+	}
 	var baseFingerprint, baseCreated string
 	e = t.db.QueryRowContext(t.ctx, `SELECT public_key,created_at,base_fingerprint,base_created_at,binding,proof_outcome,proof_checked_at,proof_binding,proof_revision FROM server_credential_candidate WHERE server_id=?`, id).Scan(&rec.PublicKey, &rec.CreatedAt, &baseFingerprint, &baseCreated, &rec.binding, &rec.observation.Outcome, &rec.observation.CheckedAt, &rec.proofBinding, &rec.proofRevision)
 	if errors.Is(e, sql.ErrNoRows) {
+		if found {
+			return row, candidateRecord{}, ErrInventoryConflict
+		}
 		return row, rec, nil
 	}
 	if e != nil {
@@ -102,6 +118,9 @@ func (t *AuthTx) candidateRecord(id int64) (HostKeyTarget, candidateRecord, erro
 		return row, candidateRecord{}, ErrInventoryConflict
 	}
 	if rec.observation.Outcome != "" {
+		if found {
+			return row, candidateRecord{}, ErrInventoryConflict
+		}
 		at, e := time.Parse(stampLayout, rec.observation.CheckedAt)
 		if e != nil || stamp(at) != rec.observation.CheckedAt || at.Year() < 1 || !validate.EndpointRevision(rec.proofBinding) || !validate.EndpointRevision(rec.proofRevision) || (rec.observation.Outcome != "verified" && rec.observation.Outcome != "unconfirmed") {
 			return row, candidateRecord{}, ErrInventoryConflict
@@ -201,6 +220,9 @@ func (t *AuthTx) DiscardServiceCandidate(id int64, want CandidateExpectation, no
 	if e = t.exec("DELETE FROM server_credential_candidate WHERE server_id=?", id); e != nil {
 		return e
 	}
+	if e = t.exec("DELETE FROM meta WHERE key=?", candidateAttemptMarker(id)); e != nil {
+		return e
+	}
 	return t.exec("UPDATE server SET updated_at=? WHERE id=?", updated, id)
 }
 func (t *AuthTx) CandidateProofTarget(id int64, want CandidateExpectation) (HostKeyTarget, ServiceCandidate, error) {
@@ -208,21 +230,52 @@ func (t *AuthTx) CandidateProofTarget(id int64, want CandidateExpectation) (Host
 	if e != nil {
 		return row, ServiceCandidate{}, e
 	}
-	if row.Status == "host_key_mismatch" {
+	if row.Status == "host_key_mismatch" || want.Attempt != "" && rec.attempt != want.Attempt {
 		return row, ServiceCandidate{}, ErrInventoryConflict
 	}
 	return row, rec.ServiceCandidate, nil
 }
+
+// BeginCandidateProof retires both earlier observations and in-flight intents
+// before any external operation. Its random nonsecret attempt identity is
+// committed with intent audit, never sent to the browser or peer.
+func (t *AuthTx) BeginCandidateProof(id int64, want CandidateExpectation) (string, error) {
+	want.Attempt = ""
+	if _, _, e := t.CandidateProofTarget(id, want); e != nil {
+		return "", e
+	}
+	if e := t.ClearCandidateProof(id); e != nil {
+		return "", e
+	}
+	nonce := make([]byte, 32)
+	_, _ = rand.Read(nonce)
+	attempt := hex.EncodeToString(nonce)
+	if e := t.SetMeta(candidateAttemptMarker(id), attempt); e != nil {
+		return "", e
+	}
+	return attempt, nil
+}
 func (t *AuthTx) ClearCandidateProof(id int64) error {
-	return t.exec("UPDATE server_credential_candidate SET proof_outcome='',proof_checked_at='',proof_binding='',proof_revision='' WHERE server_id=?", id)
+	if e := t.exec("UPDATE server_credential_candidate SET proof_outcome='',proof_checked_at='',proof_binding='',proof_revision='' WHERE server_id=?", id); e != nil {
+		return e
+	}
+	return t.exec("DELETE FROM meta WHERE key=?", candidateAttemptMarker(id))
 }
 func (t *AuthTx) WithCandidateProofSeed(id int64, want CandidateExpectation, key secrets.Secret, sign func(secrets.Secret) error) error {
+	if !validate.EndpointRevision(want.Attempt) {
+		return ErrInventoryConflict
+	}
 	_, candidate, e := t.CandidateProofTarget(id, want)
 	if e != nil {
 		return e
 	}
+	return t.withCandidateSeed(id, candidate, key, sign)
+}
+
+// The sole other caller is atomic promotion after checking the verified proof.
+func (t *AuthTx) withCandidateSeed(id int64, candidate ServiceCandidate, key secrets.Secret, use func(secrets.Secret) error) error {
 	var sealed string
-	if e = t.db.QueryRowContext(t.ctx, "SELECT private_key_enc FROM server_credential_candidate WHERE server_id=?", id).Scan(&sealed); e != nil {
+	if e := t.db.QueryRowContext(t.ctx, "SELECT private_key_enc FROM server_credential_candidate WHERE server_id=?", id).Scan(&sealed); e != nil {
 		return e
 	}
 	seed, e := secrets.Open(key, candidatePurpose, id, sealed)
@@ -233,14 +286,14 @@ func (t *AuthTx) WithCandidateProofSeed(id int64, want CandidateExpectation, key
 	if !serviceProofSeedMatches(seed, candidate.PublicKey) {
 		return ErrInventoryConflict
 	}
-	return sign(seed)
+	return use(seed)
 }
 func (t *AuthTx) RecordCandidateProof(id int64, want CandidateExpectation, scope string, verified bool, now time.Time) error {
 	row, rec, e := t.candidateTarget(id, want, true)
 	if e != nil {
 		return e
 	}
-	if _, ok := validate.ExactHostKeyTarget(row.Host, row.Port); !ok || row.Status == "host_key_mismatch" || !validate.EndpointRevision(scope) || now.UTC().Year() < 1 || now.UTC().Year() > 9999 {
+	if _, ok := validate.ExactHostKeyTarget(row.Host, row.Port); !ok || row.Status == "host_key_mismatch" || !validate.EndpointRevision(want.Attempt) || rec.attempt != want.Attempt || !validate.EndpointRevision(scope) || now.UTC().Year() < 1 || now.UTC().Year() > 9999 {
 		return ErrInventoryConflict
 	}
 	updated, e := nextInventoryTimestamp(row.UpdatedAt, now)
@@ -254,6 +307,15 @@ func (t *AuthTx) RecordCandidateProof(id int64, want CandidateExpectation, scope
 	revision := endpointRevision(id, row.Name, row.Host, row.Port, row.CreatedAt, updated, row.Pin)
 	if e = t.exec("UPDATE server_credential_candidate SET proof_outcome=?,proof_checked_at=?,proof_binding=?,proof_revision=? WHERE server_id=?", obs.Outcome, obs.CheckedAt, candidateProofBinding(rec, scope, revision, obs), revision, id); e != nil {
 		return e
+	}
+	// Compare and consume the exact in-flight epoch in this same transaction.
+	// An old callback cannot overwrite this result or reuse the proof intent.
+	consumed, e := t.changed("DELETE FROM meta WHERE key=? AND value=?", candidateAttemptMarker(id), want.Attempt)
+	if e != nil {
+		return e
+	}
+	if !consumed {
+		return ErrInventoryConflict
 	}
 	return t.exec("UPDATE server SET updated_at=? WHERE id=?", updated, id)
 }
@@ -271,7 +333,7 @@ func (t *AuthTx) PromoteServiceCandidate(id int64, want CandidateExpectation, sc
 		return e
 	}
 	var sealed string
-	if e = t.WithCandidateProofSeed(id, want, key, func(seed secrets.Secret) error {
+	if e = t.withCandidateSeed(id, rec.ServiceCandidate, key, func(seed secrets.Secret) error {
 		var err error
 		sealed, err = secrets.Seal(key, serviceKeyPurpose, id, seed)
 		return err
@@ -288,7 +350,7 @@ func (t *AuthTx) PromoteServiceCandidate(id int64, want CandidateExpectation, sc
 	if e = t.exec("DELETE FROM server_credential_candidate WHERE server_id=?", id); e != nil {
 		return e
 	}
-	if e = t.exec("DELETE FROM meta WHERE key=?", serviceProofMarker(id)); e != nil {
+	if e = t.exec("DELETE FROM meta WHERE key IN (?,?)", serviceProofMarker(id), candidateAttemptMarker(id)); e != nil {
 		return e
 	}
 	return t.exec("UPDATE server SET updated_at=? WHERE id=?", updated, id)

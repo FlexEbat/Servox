@@ -125,7 +125,7 @@ func (s *Service) verifyServiceProof(ctx context.Context, session string, input 
 			wanted.CurrentCreatedAt, wanted.CandidateCreatedAt = candidate.CurrentCreatedAt, candidate.CreatedAt
 			// A new explicit attempt retires any earlier promotion proof before
 			// contacting the peer, even if the attempt later fails or disconnects.
-			if e = t.ClearCandidateProof(id); e != nil {
+			if wanted.Attempt, e = t.BeginCandidateProof(id, wanted); e != nil {
 				return e
 			}
 			started = "server.service_key_candidate_verify_started"

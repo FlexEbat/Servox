@@ -32,6 +32,13 @@ func stagedCandidate(t *testing.T, tx *AuthTx, name string, key secrets.Secret, 
 	}
 	want.Revision = candidate.EndpointRevision
 	want.CandidateFingerprint = candidate.Fingerprint
+	if existing, e := tx.Meta(candidateAttemptMarker(card.ID)); e != nil || existing != "" {
+		t.Fatal("issuance created proof epoch", e)
+	}
+	want.Attempt, e = tx.BeginCandidateProof(card.ID, want)
+	if e != nil {
+		t.Fatal(e)
+	}
 	return card, draft, candidate, want
 }
 
@@ -68,6 +75,9 @@ func TestServiceCandidateProofPromotionAndDiscard(t *testing.T) {
 			t.Fatal("unconfirmed promoted")
 		}
 		want.Revision = v.EndpointRevision
+		if want.Attempt, e = tx.BeginCandidateProof(a.ID, want); e != nil {
+			return e
+		}
 		if e = tx.RecordCandidateProof(a.ID, want, scope, true, now); e != nil {
 			return e
 		}
@@ -104,6 +114,9 @@ func TestServiceCandidateProofPromotionAndDiscard(t *testing.T) {
 		}
 		if v.LastProof != nil || v.PromoteAvailable {
 			t.Fatal("mismatch proof resurrected")
+		}
+		if want.Attempt, e = tx.BeginCandidateProof(a.ID, want); e != nil {
+			return e
 		}
 		if e = tx.RecordCandidateProof(a.ID, want, scope, true, now); e != nil {
 			return e
@@ -162,6 +175,11 @@ func TestServiceCandidateProofPromotionAndDiscard(t *testing.T) {
 		}
 		if count != 0 {
 			t.Fatal("forget retained candidate")
+		}
+		for _, id := range []int64{a.ID, b.ID} {
+			if v, found, e := tx.GetMeta(tx.ctx, candidateAttemptMarker(id)); e != nil || found || v != "" {
+				t.Fatal("promotion/forget retained attempt marker", e)
+			}
 		}
 		return nil
 	}); e != nil {
@@ -234,7 +252,7 @@ func TestServiceCandidateStatementFaultsPreserveCurrentAndCandidate(t *testing.T
 	// Each real statement is executed once successfully, then independently
 	// refused at the driver boundary. The transaction must leave both rows and
 	// the server revision unchanged; no failing statement may masquerade as success.
-	for _, operation := range []string{"issue", "discard", "proof", "promote", "sign", "read", "current discard", "mismatch"} {
+	for _, operation := range []string{"issue", "discard", "begin", "begin after proof", "proof", "promote", "sign", "read", "current discard", "mismatch", "mismatch active"} {
 		t.Run(operation, func(t *testing.T) {
 			run := func(failAt int) (int, error) {
 				t.Helper()
@@ -256,6 +274,7 @@ func TestServiceCandidateStatementFaultsPreserveCurrentAndCandidate(t *testing.T
 				var current ServiceKeyDraft
 				var old ServiceCandidate
 				var want CandidateExpectation
+				var oldAttempt string
 				if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
 					if operation == "issue" || operation == "current discard" {
 						card = pinnedKeyCard(t, tx, "Fault fixture", now)
@@ -269,12 +288,14 @@ func TestServiceCandidateStatementFaultsPreserveCurrentAndCandidate(t *testing.T
 						return e
 					}
 					card, current, old, want = stagedCandidate(t, tx, "Fault fixture", key, now)
-					if operation == "promote" || operation == "mismatch" {
+					oldAttempt = want.Attempt
+					if operation == "promote" || operation == "mismatch" || operation == "begin after proof" {
 						if e := tx.RecordCandidateProof(card.ID, want, scope, true, now); e != nil {
 							return e
 						}
 						var e error
 						old, e = tx.ServiceCandidate(card.ID, scope, now)
+						oldAttempt = ""
 						want.Revision = old.EndpointRevision
 						return e
 					}
@@ -289,6 +310,9 @@ func TestServiceCandidateStatementFaultsPreserveCurrentAndCandidate(t *testing.T
 						return tx.IssueServiceCandidate(card.ID, want, key, now)
 					case "discard":
 						return tx.DiscardServiceCandidate(card.ID, want, now)
+					case "begin", "begin after proof":
+						_, e := tx.BeginCandidateProof(card.ID, want)
+						return e
 					case "proof":
 						return tx.RecordCandidateProof(card.ID, want, scope, true, now)
 					case "promote":
@@ -301,7 +325,7 @@ func TestServiceCandidateStatementFaultsPreserveCurrentAndCandidate(t *testing.T
 					case "current discard":
 						_, e := tx.DiscardServiceKeyDraft(card.ID, want.Revision, card.Name, current.Fingerprint, now)
 						return e
-					case "mismatch":
+					case "mismatch", "mismatch active":
 						_, e := tx.FlagHostKeyMismatch(card.ID, want.Revision)
 						return e
 					}
@@ -320,6 +344,16 @@ func TestServiceCandidateStatementFaultsPreserveCurrentAndCandidate(t *testing.T
 						}
 						if d.Fingerprint != current.Fingerprint || v.State != old.State || v.Fingerprint != old.Fingerprint || v.EndpointRevision != old.EndpointRevision || v.PromoteAvailable != old.PromoteAvailable {
 							t.Fatal("partial state after failed statement", operation, failAt)
+						}
+						if got, e := tx.Meta(candidateAttemptMarker(card.ID)); e != nil || got != oldAttempt {
+							t.Fatal("failed statement changed attempt marker", operation, failAt, e)
+						}
+						row, e := tx.InventoryHostKeyTarget(card.ID)
+						if e != nil {
+							return e
+						}
+						if row.Status != card.Status {
+							t.Fatal("failed statement changed status", operation, failAt)
 						}
 						return nil
 					}); e != nil {
@@ -428,6 +462,9 @@ func TestServiceCandidateValidationAndRecoveryEdges(t *testing.T) {
 					case "bad proof timestamp":
 						err = tx.RecordCandidateProof(card.ID, want, scope, true, now)
 					case "bad promote timestamp":
+						if e := tx.ClearCandidateProof(card.ID); e != nil {
+							return e
+						}
 						_, rec, e := tx.candidateRecord(card.ID)
 						if e != nil {
 							return e
@@ -470,6 +507,9 @@ func TestServiceCandidateValidationAndRecoveryEdges(t *testing.T) {
 					}
 					err = tx.WithCandidateProofSeed(card.ID, want, key, func(secrets.Secret) error { t.Fatal("wrong derived public used"); return nil })
 				case "wrong proof date":
+					if e := tx.ClearCandidateProof(card.ID); e != nil {
+						return e
+					}
 					if e := tx.exec("UPDATE server_credential_candidate SET proof_outcome='verified',proof_checked_at=?,proof_binding=?,proof_revision=? WHERE server_id=?", strings.Repeat("x", 30), scope, scope, card.ID); e != nil {
 						return e
 					}
@@ -627,5 +667,225 @@ func TestServiceCandidatePolicyWriteAtomic(t *testing.T) {
 	}
 	if e = db.AuthTransaction(t.Context(), func(tx *AuthTx) error { _, e := tx.CandidatePolicyRevision(); return e }); !errors.Is(e, ErrInventoryConflict) {
 		t.Fatal("empty persisted generation accepted", e)
+	}
+}
+
+func TestServiceCandidateAttemptEpochLifecycle(t *testing.T) {
+	db, key, now := newStore(t), fixtureKey(t), time.Unix(100, 0).UTC()
+	scope := strings.Repeat("a", 64)
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+		card, current, candidate, old := stagedCandidate(t, tx, "Epoch fixture", key, now)
+		active := old
+		var e error
+		active.Attempt, e = tx.BeginCandidateProof(card.ID, old)
+		if e != nil {
+			return e
+		}
+		if active.Attempt == old.Attempt {
+			t.Fatal("attempt identity reused")
+		}
+		never := func(secrets.Secret) error { t.Fatal("retired attempt signed"); return nil }
+		for _, want := range []CandidateExpectation{old, {Revision: old.Revision, Name: old.Name, CurrentFingerprint: old.CurrentFingerprint, CandidateFingerprint: old.CandidateFingerprint}} {
+			if e = tx.WithCandidateProofSeed(card.ID, want, key, never); !errors.Is(e, ErrInventoryConflict) {
+				t.Fatal("retired/missing attempt signing", e)
+			}
+			if e = tx.RecordCandidateProof(card.ID, want, scope, true, now); !errors.Is(e, ErrInventoryConflict) {
+				t.Fatal("retired/missing attempt recorded", e)
+			}
+		}
+		if e = tx.RecordCandidateProof(card.ID, active, scope, true, now); e != nil {
+			return e
+		}
+		if _, found, e := tx.GetMeta(tx.ctx, candidateAttemptMarker(card.ID)); e != nil || found {
+			t.Fatal("committed proof did not consume attempt", e)
+		}
+		view, e := tx.ServiceCandidate(card.ID, scope, now)
+		if e != nil {
+			return e
+		}
+		active.Revision = view.EndpointRevision
+		if e = tx.RecordCandidateProof(card.ID, active, scope, true, now); !errors.Is(e, ErrInventoryConflict) {
+			t.Fatal("consumed attempt reused with new revision", e)
+		}
+		active.Attempt, e = tx.BeginCandidateProof(card.ID, active)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.FlagHostKeyMismatch(card.ID, active.Revision); e != nil {
+			return e
+		}
+		if _, e = tx.ObserveHostKey(card.ID, active.Revision, card.HostKey.Fingerprint, card.HostKey.KeyType); e != nil {
+			return e
+		}
+		if e = tx.WithCandidateProofSeed(card.ID, active, key, never); !errors.Is(e, ErrInventoryConflict) {
+			t.Fatal("mismatch restored attempt", e)
+		}
+		if _, found, e := tx.GetMeta(tx.ctx, candidateAttemptMarker(card.ID)); e != nil || found {
+			t.Fatal("mismatch retained marker", e)
+		}
+		active.Attempt, e = tx.BeginCandidateProof(card.ID, active)
+		if e != nil {
+			return e
+		}
+		if e = tx.DiscardServiceCandidate(card.ID, active, now); e != nil {
+			return e
+		}
+		if _, found, e := tx.GetMeta(tx.ctx, candidateAttemptMarker(card.ID)); e != nil || found {
+			t.Fatal("discard retained marker", e)
+		}
+		// The next distinct issuance cannot inherit an old epoch.
+		draft, e := tx.ServiceKeyDraft(card.ID)
+		if e != nil {
+			return e
+		}
+		want := CandidateExpectation{Revision: draft.EndpointRevision, Name: card.Name, CurrentFingerprint: draft.Fingerprint}
+		if e = tx.IssueServiceCandidate(card.ID, want, key, now); e != nil {
+			return e
+		}
+		newCandidate, e := tx.ServiceCandidate(card.ID, scope, now)
+		if e != nil {
+			return e
+		}
+		if newCandidate.Fingerprint == candidate.Fingerprint || newCandidate.CurrentFingerprint != current.Fingerprint {
+			t.Fatal("candidate identity changed incorrectly")
+		}
+		want.Revision = newCandidate.EndpointRevision
+		want.CandidateFingerprint = newCandidate.Fingerprint
+		want.Attempt, e = tx.BeginCandidateProof(card.ID, want)
+		if e != nil {
+			return e
+		}
+		if want.Attempt == active.Attempt {
+			t.Fatal("discard/reissue revived attempt identity")
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestServiceCandidateAttemptMalformedAndOrphanRefusal(t *testing.T) {
+	for _, mode := range []string{"empty", "malformed", "orphan", "observation and active epoch"} {
+		t.Run(mode, func(t *testing.T) {
+			db := AuthFaultFixture(t, func(string) error { return nil })
+			key := fixtureKey(t)
+			scope := strings.Repeat("a", 64)
+			now := time.Unix(100, 0).UTC()
+			if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+				card, _, _, want := stagedCandidate(t, tx, "Epoch fixture", key, now)
+				switch mode {
+				case "empty":
+					if e := tx.SetMeta(candidateAttemptMarker(card.ID), ""); e != nil {
+						return e
+					}
+				case "malformed":
+					if e := tx.SetMeta(candidateAttemptMarker(card.ID), "broken"); e != nil {
+						return e
+					}
+				case "orphan":
+					if e := tx.exec("DELETE FROM server_credential_candidate WHERE server_id=?", card.ID); e != nil {
+						return e
+					}
+				case "observation and active epoch":
+					if e := tx.RecordCandidateProof(card.ID, want, scope, true, now); e != nil {
+						return e
+					}
+					if e := tx.SetMeta(candidateAttemptMarker(card.ID), scope); e != nil {
+						return e
+					}
+				}
+				if _, e := tx.ServiceCandidate(card.ID, scope, now); !errors.Is(e, ErrInventoryConflict) {
+					t.Fatal("malformed epoch projected", e)
+				}
+				if _, e := tx.BeginCandidateProof(card.ID, want); !errors.Is(e, ErrInventoryConflict) {
+					t.Fatal("malformed epoch started", e)
+				}
+				return nil
+			}); e != nil {
+				t.Fatal(e)
+			}
+		})
+	}
+}
+
+func TestServiceCandidateExactAttemptConsumption(t *testing.T) {
+	db, key, now := newStore(t), fixtureKey(t), time.Unix(100, 0).UTC()
+	scope := strings.Repeat("a", 64)
+	var card InventoryDetail
+	var current ServiceKeyDraft
+	var want CandidateExpectation
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+		card, current, _, want = stagedCandidate(t, tx, "Consumption fixture", key, now)
+		return tx.exec("CREATE TRIGGER refusal AFTER UPDATE OF proof_outcome ON server_credential_candidate WHEN NEW.proof_outcome='verified' BEGIN UPDATE meta SET value='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' WHERE key='inventory.candidate-attempt.'||NEW.server_id; END")
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error { return tx.RecordCandidateProof(card.ID, want, scope, true, now) }); !errors.Is(e, ErrInventoryConflict) {
+		t.Fatal("replaced attempt consumed", e)
+	}
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+		a, e := tx.Meta(candidateAttemptMarker(card.ID))
+		if e != nil {
+			return e
+		}
+		if a != want.Attempt {
+			t.Fatal("failed proof changed epoch")
+		}
+		v, e := tx.ServiceCandidate(card.ID, scope, now)
+		if e != nil {
+			return e
+		}
+		if v.LastProof != nil || v.PromoteAvailable || v.CurrentFingerprint != current.Fingerprint {
+			t.Fatal("failed proof published state")
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestServiceCandidateForgetEpochCleanupIsAtomic(t *testing.T) {
+	db, key, now := newStore(t), fixtureKey(t), time.Unix(100, 0).UTC()
+	var card InventoryDetail
+	var current ServiceKeyDraft
+	var candidate ServiceCandidate
+	var want CandidateExpectation
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+		card, current, candidate, want = stagedCandidate(t, tx, "Forget fixture", key, now)
+		return tx.exec("CREATE TRIGGER refusal BEFORE DELETE ON meta WHEN OLD.key GLOB 'inventory.candidate-attempt.*' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END")
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error { return tx.ForgetInventoryServer(card.ID, card.Name) }); e == nil {
+		t.Fatal("forget ignored attempt cleanup refusal")
+	}
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+		v, e := tx.ServiceCandidate(card.ID, "", now)
+		if e != nil {
+			return e
+		}
+		if v.Fingerprint != candidate.Fingerprint || v.CurrentFingerprint != current.Fingerprint || v.EndpointRevision != want.Revision {
+			t.Fatal("failed forget changed credential state")
+		}
+		if marker, e := tx.Meta(candidateAttemptMarker(card.ID)); e != nil || marker != want.Attempt {
+			t.Fatal("failed forget changed epoch", e)
+		}
+		return tx.exec("DROP TRIGGER refusal")
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if e := db.AuthTransaction(t.Context(), func(tx *AuthTx) error {
+		if e := tx.ForgetInventoryServer(card.ID, card.Name); e != nil {
+			return e
+		}
+		if _, found, e := tx.GetMeta(tx.ctx, candidateAttemptMarker(card.ID)); e != nil || found {
+			t.Fatal("forget left epoch", e)
+		}
+		if _, e := tx.ServiceCandidate(card.ID, "", now); !errors.Is(e, ErrInventoryNotFound) {
+			t.Fatal("forgotten candidate retained", e)
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
 	}
 }

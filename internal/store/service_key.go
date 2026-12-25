@@ -185,7 +185,7 @@ func (t *AuthTx) DiscardServiceKeyDraft(id int64, revision, name, fingerprint st
 	if e = t.exec("DELETE FROM server_credential WHERE server_id=?", id); e != nil {
 		return ServiceKeyDraft{}, e
 	}
-	if e = t.exec("DELETE FROM meta WHERE key IN (?,?)", serviceKeyMarker(id), serviceProofMarker(id)); e != nil {
+	if e = t.exec("DELETE FROM meta WHERE key IN (?,?,?)", serviceKeyMarker(id), serviceProofMarker(id), candidateAttemptMarker(id)); e != nil {
 		return ServiceKeyDraft{}, e
 	}
 	if e = t.exec("UPDATE server SET updated_at=? WHERE id=?", updated, id); e != nil {

@@ -314,3 +314,92 @@ func TestServiceCandidateNewAttemptRetiresPromotionAuthority(t *testing.T) {
 	}
 	l.denied(session, "servers.service-key.candidate_promote", makeInput(v, true), "conflict_state")
 }
+
+func TestServiceCandidateProofIntentCannotSurviveABA(t *testing.T) {
+	for _, mode := range []string{"mismatch then matching pin", "newer verification intent", "mismatch before sign", "newer intent before sign"} {
+		t.Run("BUG-63 "+mode, func(t *testing.T) {
+			l := fixture(t)
+			_, session := elevated(l)
+			card, pin := pinnedTrustFixture(l, "127.0.0.1")
+			peer := &syntheticServiceProof{syntheticInspection: syntheticInspection{target: netip.MustParseAddrPort("127.0.0.1:12222")}, enabled: true, account: "fixture"}
+			l.hostKeys = peer
+			var current store.ServiceKeyDraft
+			l.tx(func(tx *store.AuthTx) error {
+				d, e := tx.InventoryDetail(card.ID)
+				if e != nil {
+					return e
+				}
+				current, e = tx.IssueServiceKeyDraft(card.ID, d.EndpointRevision, card.Name, l.key, l.now())
+				return e
+			})
+			makeInput := func(v store.ServiceCandidate, include bool) Input {
+				m := map[string]any{"endpoint_revision": v.EndpointRevision, "confirm_name": card.Name, "current_fingerprint": v.CurrentFingerprint}
+				if include {
+					m["candidate_fingerprint"] = v.Fingerprint
+				}
+				in := attrs(m)
+				in.ID = strconv.FormatInt(card.ID, 10)
+				return in
+			}
+			candidate := l.do(session, "servers.service-key.candidate_issue", makeInput(store.ServiceCandidate{CurrentFingerprint: current.Fingerprint, EndpointRevision: current.EndpointRevision}, false)).Data.(store.ServiceCandidate)
+			input := func() (Input, error) { return makeInput(candidate, true), nil }
+			peer.runProof = func(c context.Context, before func(context.Context) error, use func(context.Context, func(secrets.Secret) error) error) error {
+				if peer.calls > 1 {
+					return sshx.ErrAccessLimited
+				}
+				if e := before(c); e != nil {
+					return e
+				}
+				invalidate := func() {
+					if mode == "mismatch then matching pin" || mode == "mismatch before sign" {
+						l.tx(func(tx *store.AuthTx) error {
+							_, e := tx.FlagHostKeyMismatch(card.ID, candidate.EndpointRevision)
+							return e
+						})
+						l.tx(func(tx *store.AuthTx) error {
+							_, e := tx.ObserveHostKey(card.ID, candidate.EndpointRevision, pin.Fingerprint, pin.KeyType)
+							return e
+						})
+					} else {
+						_, e := l.VerifyServiceCandidateProof(t.Context(), session, input)
+						wantCode(t, e, "rate_limited")
+					}
+				}
+				beforeSign := mode == "mismatch before sign" || mode == "newer intent before sign"
+				if beforeSign {
+					invalidate()
+				}
+				if e := use(c, func(secrets.Secret) error {
+					if beforeSign {
+						t.Fatal("retired attempt was allowed to sign")
+					}
+					return nil
+				}); e != nil {
+					return e
+				}
+				invalidate()
+				return nil
+			}
+			res, e := l.VerifyServiceCandidateProof(t.Context(), session, input)
+			wantCode(t, e, "conflict_state")
+			if res.Data != nil {
+				t.Fatal("stale attempt returned proof")
+			}
+			after := l.do(session, "servers.service-key.candidate_get", Input{ID: strconv.FormatInt(card.ID, 10)}).Data.(store.ServiceCandidate)
+			if after.PromoteAvailable || after.LastProof != nil || after.CurrentFingerprint != current.Fingerprint {
+				t.Fatal("invalidated attempt retained authority")
+			}
+			l.denied(session, "servers.service-key.candidate_promote", makeInput(after, true), "conflict_state")
+			l.tx(func(tx *store.AuthTx) error {
+				d, e := tx.ServiceKeyDraft(card.ID)
+				if e != nil {
+					return e
+				}
+				if d.Fingerprint != current.Fingerprint {
+					t.Fatal("old local key lost")
+				}
+				return nil
+			})
+		})
+	}
+}
