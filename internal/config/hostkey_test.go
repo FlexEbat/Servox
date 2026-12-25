@@ -85,3 +85,26 @@ func TestHostKeyNamesExplicitMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordedFactsRequiresSeparateExactSubset(t *testing.T) {
+	for _, tc := range []struct {
+		hosts, facts string
+		want         int
+		ok           bool
+	}{
+		{"127.0.0.1:2222", "", 0, true}, {"127.0.0.1:2222,[::1]:2200", "127.0.0.1:2222,[::1]:2200", 2, true}, {"", "127.0.0.1:2222", 0, false}, {"127.0.0.1:2222", "127.0.0.1:2223", 0, false}, {"127.0.0.1:2222", "localhost:2222", 0, false}, {"127.0.0.1:2222", "127.0.0.1:2222,127.0.0.1:2222", 0, false}, {"127.0.0.1:2222", "127.0.0.1:02222", 0, false}, {"127.0.0.1:2222", "169.254.169.254:22", 0, false}, {"127.0.0.1:2222", strings.Repeat("127.0.0.1:2222,", 17), 0, false},
+	} {
+		c, e := Load(func(k string) string {
+			switch k {
+			case "SERVOX_HOSTKEY_TARGETS":
+				return tc.hosts
+			case "SERVOX_FACTS_TARGETS":
+				return tc.facts
+			}
+			return ""
+		})
+		if (e == nil) != tc.ok || len(c.HostFactsTargets) != tc.want {
+			t.Fatal("wrong explicit facts target subset")
+		}
+	}
+}

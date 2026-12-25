@@ -4,11 +4,13 @@
 package sshx
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"servox/internal/secrets"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,5 +117,48 @@ func TestS0B_10Testhost(t *testing.T) {
 	}
 	if strings.TrimSpace(string(out)) != "servox-testhost: key, systemd, sudo OK" {
 		t.Fatal("unexpected response from the private test fixture")
+	}
+}
+
+// Exercise the real read-only operation with the disposable generated account.
+// This integration test never reads host keys or credentials outside the
+// fixture directory, and the fixture's forced command denies other requests.
+func TestRecordedFactsIsolatedTesthostIntegration(t *testing.T) {
+	addr, ok := fixtureAddress(os.Getenv("SERVOX_TESTHOST_ADDR"))
+	if !ok {
+		t.Fatal("expected isolated IPv4 loopback fixture")
+	}
+	target, e := netip.ParseAddrPort(addr)
+	if e != nil {
+		t.Fatal("invalid fixture endpoint")
+	}
+	dir := os.Getenv("SERVOX_TESTHOST_KEYS")
+	if dir == "" {
+		t.Fatal("missing disposable key directory")
+	}
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		t.Fatal("could not open disposable SSH key directory")
+	}
+	defer func() { _ = root.Close() }()
+	raw, e := root.ReadFile("client")
+	if e != nil {
+		t.Fatal("missing disposable client key")
+	}
+	secret := secrets.New(raw)
+	clear(raw)
+	defer secret.Wipe()
+	known, e := root.ReadFile("known_hosts")
+	if e != nil {
+		t.Fatal("missing fixture known hosts")
+	}
+	marker, names, key, _, rest, e := ssh.ParseKnownHosts(known)
+	if e != nil || marker != "" || len(names) != 1 || names[0] != knownhosts.Normalize(addr) || key.Type() != "ssh-ed25519" || strings.TrimSpace(string(rest)) != "" {
+		t.Fatal("invalid exact fixture known-host proof")
+	}
+	i := NewInspector([]netip.AddrPort{target}, target)
+	f, e := i.InspectFacts(t.Context(), target, HostKey{Fingerprint: ssh.FingerprintSHA256(key), KeyType: key.Type()}, AccessCredentials{Username: "servox-test", Method: "key", Secret: secret}, func(context.Context) error { return nil }, func(context.Context) error { return nil })
+	if e != nil || !f.Valid() || (f.OSID != "debian" && f.OSID != "rocky") {
+		t.Fatal("isolated read-only OS facts not confirmed")
 	}
 }

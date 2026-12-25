@@ -34,7 +34,7 @@ import (
 // Exercise the actual API handler, real SQLite and one real signed exchange
 // against exclusively generated loopback fixtures, without mocks of SSH.
 func TestVerifiedAccessActualPanelHandler(t *testing.T) {
-	for _, mode := range []string{"pin", "access", "wrong pin", "wrong password", "transport interruption", "key list", "nonpreferred pin"} {
+	for _, mode := range []string{"pin", "access", "facts", "wrong pin", "wrong password", "transport interruption", "key list", "nonpreferred pin"} {
 		t.Run(mode, func(t *testing.T) {
 			l, e := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 			if e != nil {
@@ -72,7 +72,7 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 				if mode == "transport interruption" {
 					closePeer()
 				}
-				if mode == "access" && m.User() == "fixture" && string(p) == canary {
+				if (mode == "access" || mode == "facts") && m.User() == "fixture" && string(p) == canary {
 					return nil, nil
 				}
 				return nil, errors.New("synthetic peer secret error")
@@ -106,7 +106,26 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 						go ssh.DiscardRequests(req)
 						for channel := range ch {
 							channels.Add(1)
-							_ = channel.Reject(ssh.Prohibited, "fixture denies channels")
+							if mode != "facts" || channel.ChannelType() != "session" {
+								_ = channel.Reject(ssh.Prohibited, "fixture denies channels")
+								continue
+							}
+							sh, rs, e := channel.Accept()
+							if e != nil {
+								return
+							}
+							for msg := range rs {
+								var cmd struct{ Command string }
+								if msg.Type != "exec" || ssh.Unmarshal(msg.Payload, &cmd) != nil || cmd.Command != `/usr/bin/cat /etc/os-release && /usr/bin/printf '\n--servox-facts-v1--\n' && /usr/bin/uname -r && /usr/bin/uname -m` {
+									_ = msg.Reply(false, nil)
+									break
+								}
+								_ = msg.Reply(true, nil)
+								_, _ = sh.Write([]byte("PRETTY_NAME=synthetic peer secret error\nID=debian\nVERSION_ID=12\n\n--servox-facts-v1--\n6.1.0-42-amd64\nx86_64\n"))
+								_, _ = sh.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+								break
+							}
+							_ = sh.Close()
 						}
 					}()
 				}
@@ -124,7 +143,11 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 			master := secrets.New(make([]byte, 32))
 			defer master.Wipe()
 			svc := auth.New(db, master)
-			svc.ConfigureHostKeys([]netip.AddrPort{target})
+			if mode == "facts" {
+				svc.ConfigureHostKeys([]netip.AddrPort{target}, target)
+			} else {
+				svc.ConfigureHostKeys([]netip.AddrPort{target})
+			}
 			const session = "synthetic-panel-session"
 			digest := sha256.Sum256([]byte(session))
 			now := time.Now()
@@ -181,7 +204,11 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 				}
 				body = `{"endpoint_revision":"` + card.EndpointRevision + `","fingerprint":"` + fingerprint + `","key_type":"` + kind + `","previous_fingerprint":"","previous_key_type":""}`
 			default:
-				path += "/verify-access"
+				if mode == "facts" {
+					path += "/facts/inspect"
+				} else {
+					path += "/verify-access"
+				}
 				body = `{"endpoint_revision":"` + card.EndpointRevision + `","username":"fixture","method":"password","password":"` + canary + `"}`
 			}
 			r := httptest.NewRequest("POST", "https://panel.invalid"+path, strings.NewReader(body))
@@ -222,11 +249,15 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("synthetic connection did not close")
 			}
-			if channels.Load() != 0 {
+			wantChannels := int32(0)
+			if mode == "facts" {
+				wantChannels = 1
+			}
+			if channels.Load() != wantChannels {
 				t.Fatal("unexpected SSH channel")
 			}
 			attempts := int32(0)
-			if mode == "access" || mode == "wrong password" || mode == "transport interruption" {
+			if mode == "access" || mode == "wrong password" || mode == "transport interruption" || mode == "facts" {
 				attempts = 1
 			}
 			if passwordCalls.Load() != attempts {
@@ -261,6 +292,33 @@ func TestVerifiedAccessActualPanelHandler(t *testing.T) {
 				}
 				if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &detail) != nil || detail.Status != "unknown" || detail.LastAccessCheck.State != expected || detail.LastAccessCheck.At == "" || bytes.Contains(reply.Body.Bytes(), []byte(canary)) {
 					t.Fatal("detail HTTP route misreported stored access history")
+				}
+			}
+			if mode == "facts" {
+				var result store.FactsResult
+				if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.RecordedFacts.OSID != "debian" || result.RecordedFacts.Arch != "x86_64" || result.At == "" {
+					t.Fatal("missing exact structured facts")
+				}
+				read := httptest.NewRequest("GET", "https://panel.invalid/api/v1/servers/"+strconv.FormatInt(card.ID, 10), nil)
+				read.Header.Set("X-Servox-Request", "1")
+				read.Header.Set("Cookie", "__Host-servox_session="+session)
+				reply := httptest.NewRecorder()
+				h.ServeHTTP(reply, read)
+				var d store.InventoryDetail
+				if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &d) != nil || !d.FactsAvailable || d.RecordedFacts != result.RecordedFacts || d.RecordedFactsAt != result.At || d.EndpointRevision == card.EndpointRevision || d.Status != "unknown" || !d.InventoryOnly {
+					t.Fatal("facts detail not authoritative")
+				}
+				n := 0
+				for _, event := range events {
+					if event.Action == "server.facts_inspect" {
+						n++
+						if event.ServerID != card.ID || event.EntityID != card.ID || event.Result != "ok" {
+							t.Fatal("unbound facts audit")
+						}
+					}
+				}
+				if n != 1 {
+					t.Fatal("missing terminal facts audit")
 				}
 			}
 			encoded, e := json.Marshal(events)

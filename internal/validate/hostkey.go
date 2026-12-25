@@ -91,3 +91,15 @@ func HostKeyDNSName(name string) bool {
 	suffix := name[strings.LastIndexByte(name, '.')+1:]
 	return strings.Trim(suffix, "0123456789-") != ""
 }
+
+// HostFacts is a closed structured observation, never peer diagnostics.
+type HostFacts struct {
+	OSID      string `json:"os_id"`
+	OSVersion string `json:"os_version"`
+	Kernel    string `json:"kernel"`
+	Arch      string `json:"arch"`
+}
+
+func (f HostFacts) Valid() bool {
+	return f.OSID != "" && RecordedFact("os_id", f.OSID) == f.OSID && f.OSVersion != "" && RecordedFact("os_version", f.OSVersion) == f.OSVersion && f.Kernel != "" && RecordedFact("kernel", f.Kernel) == f.Kernel && f.Arch != "" && RecordedFact("arch", f.Arch) == f.Arch
+}

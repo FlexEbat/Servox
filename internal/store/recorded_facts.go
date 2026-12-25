@@ -3,19 +3,17 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"servox/internal/validate"
 	"strconv"
 	"strings"
 )
 
-type RecordedFacts struct {
-	OSID      string `json:"os_id"`
-	OSVersion string `json:"os_version"`
-	Kernel    string `json:"kernel"`
-	Arch      string `json:"arch"`
-}
+type RecordedFacts = validate.HostFacts
 type InventoryDetail struct {
 	InventoryServer
 	RecordedFacts    RecordedFacts         `json:"recorded_facts"`
+	RecordedFactsAt  string                `json:"recorded_facts_at"`
+	FactsAvailable   bool                  `json:"facts_available"`
 	EndpointRevision string                `json:"endpoint_revision"`
 	HostKey          HostKeyPin            `json:"host_key"`
 	JumpTopology     InventoryJumpTopology `json:"jump_topology"`
@@ -32,12 +30,12 @@ func endpointRevision(id int64, name, host string, port int, created, updated st
 }
 
 type HostKeyTarget struct {
-	Name, Status, UpdatedAt, LastError string
-	HasDraft                           bool
-	Host                               string
-	Port                               int
-	Revision                           string
-	Pin                                HostKeyPin
+	Name, Status, CreatedAt, UpdatedAt, LastError string
+	HasDraft                                      bool
+	Host                                          string
+	Port                                          int
+	Revision                                      string
+	Pin                                           HostKeyPin
 }
 
 // HostKeyPin contains public identity metadata only, never a private credential.

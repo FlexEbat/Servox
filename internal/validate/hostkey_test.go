@@ -85,3 +85,15 @@ func TestHostKeyDNSNameExact(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordedFactsClosedObservation(t *testing.T) {
+	good := HostFacts{OSID: "debian", OSVersion: "12", Kernel: "6.1.0-42-amd64", Arch: "x86_64"}
+	if !good.Valid() {
+		t.Fatal("valid structured facts refused")
+	}
+	for _, bad := range []HostFacts{{"", good.OSVersion, good.Kernel, good.Arch}, {"de\x1bbian", good.OSVersion, good.Kernel, good.Arch}, {good.OSID, "", good.Kernel, good.Arch}, {good.OSID, "12\n", good.Kernel, good.Arch}, {good.OSID, good.OSVersion, "", good.Arch}, {good.OSID, good.OSVersion, "6.1.0\x00", good.Arch}, {good.OSID, good.OSVersion, good.Kernel, ""}, {good.OSID, good.OSVersion, good.Kernel, "x86_64\u202e"}} {
+		if bad.Valid() {
+			t.Fatal("invalid or normalized observation accepted")
+		}
+	}
+}

@@ -120,7 +120,7 @@ func requestIP(r *http.Request, o Options) string {
 	return ip.String()
 }
 func readInput(r *http.Request, rt route, id string) (auth.Input, error) {
-	if rt.op == "servers.access.verify" {
+	if credentialOperation(rt.op) {
 		return readAccessInput(r, rt, id)
 	}
 	if auth.InventoryRole(rt.op) != "" {
@@ -290,9 +290,11 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 			result, e = s.CheckHostKey(ctx, readCookie(r, "servox_session", secure), input)
 		} else if rt.op == "servers.hostkey.accept" {
 			result, e = s.AcceptHostKey(ctx, readCookie(r, "servox_session", secure), input)
-		} else if rt.op == "servers.access.verify" {
+		} else if credentialOperation(rt.op) {
 			if !credentialTransport(r, o) {
 				e = &auth.Fault{Status: 403, Code: "forbidden"}
+			} else if rt.op == "servers.facts.inspect" {
+				result, e = s.InspectServerFacts(ctx, readCookie(r, "servox_session", secure), input)
 			} else {
 				result, e = s.VerifyServerAccess(ctx, readCookie(r, "servox_session", secure), input)
 			}

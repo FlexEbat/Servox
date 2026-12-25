@@ -164,7 +164,7 @@ func middleware(o Options, next http.Handler) http.Handler {
 		w.Header().Set("X-Request-ID", id)
 		r = r.WithContext(context.WithValue(r.Context(), requestKey{}, id))
 		rt, entity, known := matchRoute(r.URL.Path, r.Method)
-		credentialInput := known && rt.op == "servers.access.verify"
+		credentialInput := known && credentialOperation(rt.op)
 		if credentialInput && r.ProtoMajor == 1 {
 			// A denied or oversized HTTP/1 credential body must not be drained
 			// for keep-alive. Prevent connection reuse, then expire the read
@@ -175,7 +175,7 @@ func middleware(o Options, next http.Handler) http.Handler {
 		}
 		auditOn := known && rt.op != "" && o.Auth != nil
 		if auditOn {
-			if rt.op == "servers.hostkey.accept" || rt.op == "servers.access.verify" || strings.HasPrefix(rt.op, "servers.service-key.") {
+			if rt.op == "servers.hostkey.accept" || credentialOperation(rt.op) || strings.HasPrefix(rt.op, "servers.service-key.") {
 				entity = ""
 			}
 			r = r.WithContext(auth.AuditContext(r.Context(), rt.audit, entity, requestIP(r, o)))

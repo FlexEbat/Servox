@@ -29,6 +29,7 @@ var inventoryRoutes = []route{
 	{"POST", "servers/{id}/service-key", "servers.service-key.issue", "endpoint_revision confirm_name", "server.service_key_issue"},
 	{"DELETE", "servers/{id}/service-key", "servers.service-key.discard", "endpoint_revision confirm_name expected_fingerprint", "server.service_key_discard"},
 	{"POST", "servers/{id}/verify-access", "servers.access.verify", "endpoint_revision username method password private_key passphrase", "server.access_verify"},
+	{"POST", "servers/{id}/facts/inspect", "servers.facts.inspect", "endpoint_revision username method password private_key passphrase", "server.facts_inspect"},
 }
 
 func readInventory(r *http.Request, rt route, id string) (auth.Input, error) {
@@ -139,6 +140,10 @@ func readMaintenanceTargets(raw json.RawMessage) ([]store.MaintenanceTarget, err
 
 const maxBulkMaintenanceBody = 4096
 const maxAccessBody = 32 * 1024
+
+func credentialOperation(op string) bool {
+	return op == "servers.access.verify" || op == "servers.facts.inspect"
+}
 
 // The middleware enforces min(global, maxAccessBody) at ingress. This path
 // runs only after transport/session authorization, and reads directly into a

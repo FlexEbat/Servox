@@ -40,19 +40,34 @@ type AccessCredentials struct {
 // lock and cooldown as inspection. An accepted authentication is immediately
 // disconnected without requesting any channel or remote command.
 func (i *Inspector) VerifyAccess(ctx context.Context, target netip.AddrPort, pin HostKey, in AccessCredentials) error {
+	_, e := i.accessAttempt(ctx, target, pin, in, nil, nil)
+	return e
+}
+
+// InspectFacts is a separate explicitly enabled operation; the callback must
+// reauthorize the saved card immediately before the numeric dial and again
+// before opening the single channel.
+func (i *Inspector) InspectFacts(ctx context.Context, target netip.AddrPort, pin HostKey, in AccessCredentials, beforeDial, beforeChannel func(context.Context) error) (validate.HostFacts, error) {
+	if !i.FactsAllowed(target) || beforeDial == nil || beforeChannel == nil {
+		return validate.HostFacts{}, ErrHostKeyDenied
+	}
+	return i.accessAttempt(ctx, target, pin, in, beforeDial, beforeChannel)
+}
+func (i *Inspector) accessAttempt(ctx context.Context, target netip.AddrPort, pin HostKey, in AccessCredentials, beforeDial, beforeChannel func(context.Context) error) (validate.HostFacts, error) {
+	var zero validate.HostFacts
 	if !i.Allowed(target) {
-		return ErrHostKeyDenied
+		return zero, ErrHostKeyDenied
 	}
 	if !validate.HostFingerprint(pin.Fingerprint) || !validate.HostKeyType(pin.KeyType) {
-		return ErrPinnedKeyMismatch
+		return zero, ErrPinnedKeyMismatch
 	}
 	if !i.mu.TryLock() {
-		return ErrHostKeyBusy
+		return zero, ErrHostKeyBusy
 	}
 	defer i.mu.Unlock()
 	now := time.Now()
 	if now.Before(i.next) {
-		return ErrHostKeyBusy
+		return zero, ErrHostKeyBusy
 	}
 	defer func() { i.next = time.Now().Add(10 * time.Second) }()
 	window := i.accessFailures[target]
@@ -60,9 +75,9 @@ func (i *Inspector) VerifyAccess(ctx context.Context, target netip.AddrPort, pin
 		window = accessWindow{until: now.Add(5 * time.Minute)}
 	}
 	if window.count >= 3 {
-		return ErrAccessLimited
+		return zero, ErrAccessLimited
 	}
-	e := verifyAccess(ctx, target, pin, in)
+	facts, e := verifyAccess(ctx, target, pin, in, beforeDial, beforeChannel)
 	if errors.Is(e, ErrAccessRejected) {
 		if i.accessFailures == nil {
 			i.accessFailures = make(map[netip.AddrPort]accessWindow)
@@ -72,28 +87,36 @@ func (i *Inspector) VerifyAccess(ctx context.Context, target netip.AddrPort, pin
 	} else if e == nil {
 		delete(i.accessFailures, target)
 	}
-	return e
+	return facts, e
 }
 
-func verifyAccess(ctx context.Context, target netip.AddrPort, pin HostKey, in AccessCredentials) error {
+func verifyAccess(ctx context.Context, target netip.AddrPort, pin HostKey, in AccessCredentials, beforeDial, beforeChannel func(context.Context) error) (validate.HostFacts, error) {
+	var zero validate.HostFacts
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var started, pinVerified bool
 	if ctx.Err() != nil {
-		return ErrHostKeyCheck
+		return zero, ErrHostKeyCheck
 	}
 	method, e := accessAuth(in, &started)
 	if e != nil {
-		return e
+		return zero, e
+	}
+	// Key decoding/KDF can take time. For the facts capability, prove the
+	// exact current local authorization again after that work, before dial.
+	if beforeDial != nil {
+		if e = beforeDial(ctx); e != nil {
+			return zero, e
+		}
 	}
 	raw, e := (&net.Dialer{}).DialContext(ctx, "tcp", target.String())
 	if e != nil {
-		return ErrHostKeyCheck
+		return zero, ErrHostKeyCheck
 	}
 	defer func() { _ = raw.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
-	conn, _, _, e := ssh.NewClientConn(raw, target.String(), &ssh.ClientConfig{
+	conn, chans, requests, e := ssh.NewClientConn(raw, target.String(), &ssh.ClientConfig{
 		User:              in.Username,
 		Auth:              []ssh.AuthMethod{method},
 		HostKeyAlgorithms: pinAlgorithms(pin.KeyType),
@@ -106,24 +129,33 @@ func verifyAccess(ctx context.Context, target netip.AddrPort, pin HostKey, in Ac
 		},
 	})
 	if conn != nil {
-		_ = conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	if ctx.Err() != nil {
 		if started {
-			return ErrAccessRejected
+			return zero, ErrAccessRejected
 		}
-		return ErrHostKeyCheck
+		return zero, ErrHostKeyCheck
 	}
 	if errors.Is(e, ErrPinnedKeyMismatch) {
-		return ErrPinnedKeyMismatch
+		return zero, ErrPinnedKeyMismatch
 	}
-	if started && e == nil {
-		return nil
+	if started && pinVerified && e == nil {
+		if beforeChannel == nil {
+			return zero, nil
+		}
+		if e = beforeChannel(ctx); e != nil {
+			return zero, e
+		}
+		if ctx.Err() != nil {
+			return zero, ErrFactsCheck
+		}
+		return collectFacts(ctx, cancel, conn, chans, requests)
 	}
 	if e == nil || pinVerified {
-		return ErrAccessRejected
+		return zero, ErrAccessRejected
 	}
-	return ErrHostKeyCheck
+	return zero, ErrHostKeyCheck
 }
 
 func pinAlgorithms(keyType string) []string {

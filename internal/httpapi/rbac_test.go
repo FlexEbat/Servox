@@ -108,6 +108,7 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 		{"POST", "servers/hostkey-scan", admin, 403},
 		{"POST", "servers/999/hostkey/accept", admin, 403},
 		{"POST", "servers/999/verify-access", admin, 403},
+		{"POST", "servers/999/facts/inspect", admin, 403},
 		{"GET", "servers/999/service-key", admin, 403},
 		{"POST", "servers/999/service-key", admin, 403},
 		{"DELETE", "servers/999/service-key", admin, 403},
@@ -149,7 +150,7 @@ func TestS2_9ServerPermissionMatrix(t *testing.T) {
 					}
 				}
 				origin, cookie := "http://example.test", "servox_session="
-				if c.path == "servers/999/verify-access" || c.path == "servers/999/service-key" {
+				if c.path == "servers/999/verify-access" || c.path == "servers/999/facts/inspect" || c.path == "servers/999/service-key" {
 					origin, cookie = "https://example.test", "__Host-servox_session="
 				}
 				r := httptest.NewRequest(c.method, origin+"/api/v1/"+c.path, strings.NewReader("{}"))

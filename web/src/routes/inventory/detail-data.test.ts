@@ -2,6 +2,9 @@ import { expect, it } from "vitest";
 import { APIError } from "../../lib/api";
 import {
   recordedFacts,
+  recordedFactsTime,
+  factsObservation,
+  matchesFactsObservation,
   recordedAccessCheck,
   keyObservation,
   keyObservations,
@@ -448,4 +451,254 @@ it("accepts only fixed historical access outcomes with canonical UTC instants", 
   expect(
     detailCard({ ...card, last_access_check: undefined }).last_access_check,
   ).toBeUndefined();
+});
+
+it("accepts only canonical valid UTC observation times and exact complete public facts results", () => {
+  const values = {
+    os_id: "debian",
+    os_version: "12.4",
+    kernel: "6.1.0-21-amd64",
+    arch: "x86_64",
+  };
+  for (const at of [
+    "2026-02-01T10:00:00Z",
+    "2024-02-29T23:59:59.123456789Z",
+    "2026-02-01T10:00:00.1Z",
+  ]) {
+    const result = { recorded_facts: values, recorded_facts_at: at };
+    expect(recordedFactsTime(at)).toBe(at);
+    expect(factsObservation(result)).toEqual(result);
+  }
+  for (const v of [
+    undefined,
+    null,
+    "",
+    1,
+    "2026-02-31T12:00:00Z",
+    "2026-02-01T24:00:00Z",
+    "0000-01-01T00:00:00Z",
+    "2026-02-01T10:00:00+00:00",
+    "2026-02-01T10:00:00Z\n",
+    "2026-02-01T10:00:00Z\u2028",
+    "PRIVATE-DIAGNOSTIC",
+  ])
+    expect(recordedFactsTime(v)).toBe("");
+  const valid = {
+    recorded_facts: values,
+    recorded_facts_at: "2026-02-01T10:00:00Z",
+  };
+  for (const raw of [
+    null,
+    undefined,
+    [],
+    5,
+    {},
+    { ...valid, extra: "PRIVATE-DIAGNOSTIC" },
+    { ...valid, recorded_facts_at: "" },
+    { ...valid, recorded_facts: { ...values, raw: "PRIVATE-DIAGNOSTIC" } },
+    { ...valid, recorded_facts: { ...values, kernel: "" } },
+    { ...valid, recorded_facts: { ...values, os_id: "raw" } },
+    { ...valid, recorded_facts: { os_id: "debian", arch: "x86_64" } },
+    { ...valid, recorded_facts: null },
+  ])
+    expect(factsObservation(raw)).toBeNull();
+  const card = {
+    id: "41",
+    name: "Sample",
+    host: "127.0.0.1",
+    port: 22,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "unknown" as const,
+    maintenance_until: null,
+    inventory_only: true,
+    endpoint_revision: "b".repeat(64),
+    host_key: {
+      fingerprint: "SHA256:" + "A".repeat(43),
+      key_type: "ssh-ed25519",
+      pinned_at: "2026-01-01T00:00:00Z",
+    },
+  };
+  const initial = detailCard({ ...card, ...valid, facts_available: true });
+  expect(initial.recorded_facts).toEqual(values);
+  expect(initial.recorded_facts_at).toBe(valid.recorded_facts_at);
+  expect(initial.facts_available).toBe(true);
+  expect(
+    matchesFactsObservation(initial, valid, "a".repeat(64), card.host_key),
+  ).toBe(true);
+  expect(
+    matchesFactsObservation(
+      initial,
+      valid,
+      card.endpoint_revision,
+      card.host_key,
+    ),
+  ).toBe(false);
+  expect(
+    matchesFactsObservation(
+      { ...initial, endpoint_revision: "" },
+      valid,
+      "a".repeat(64),
+      card.host_key,
+    ),
+  ).toBe(false);
+  expect(
+    matchesFactsObservation(
+      { ...initial, recorded_facts_at: "" },
+      valid,
+      "a".repeat(64),
+      card.host_key,
+    ),
+  ).toBe(false);
+  expect(
+    matchesFactsObservation(
+      { ...initial, recorded_facts: { ...values, arch: "aarch64" } },
+      valid,
+      "a".repeat(64),
+      card.host_key,
+    ),
+  ).toBe(false);
+  expect(
+    detailCard(card, initial.recorded_facts, initial.recorded_facts_at)
+      .recorded_facts_at,
+  ).toBeUndefined();
+  expect(
+    detailCard({
+      ...card,
+      recorded_facts: { os_id: "debian", os_version: "", kernel: "", arch: "" },
+      recorded_facts_at: "",
+    }).recorded_facts?.os_id,
+  ).toBe("debian");
+  for (const bad of [
+    { ...card, ...valid, recorded_facts_at: "bad", facts_available: true },
+    {
+      ...card,
+      ...valid,
+      recorded_facts: { ...values, arch: "bad" },
+      facts_available: true,
+    },
+    {
+      ...card,
+      recorded_facts_at: valid.recorded_facts_at,
+      facts_available: true,
+    },
+  ]) {
+    const projected = detailCard(bad);
+    expect(
+      Object.values(projected.recorded_facts ?? {}).every((v) => v === ""),
+    ).toBe(true);
+    expect(projected.recorded_facts_at).toBeUndefined();
+    expect(projected.facts_available).toBeUndefined();
+  }
+  for (const v of [
+    { ...card, ...valid, facts_available: false },
+    { ...card, ...valid, facts_available: true, inventory_only: false },
+    { ...card, ...valid, facts_available: true, endpoint_revision: "" },
+    { ...card, ...valid, facts_available: true, host_key: undefined },
+    {
+      ...card,
+      ...valid,
+      facts_available: true,
+      status: "host_key_mismatch" as const,
+    },
+  ])
+    expect(detailCard(v).facts_available).toBeUndefined();
+});
+
+it("BUG-58: a timed observation requires the authoritative current pinned revision", () => {
+  const fields = {
+    os_id: "debian",
+    os_version: "12",
+    kernel: "6.1.0-42-amd64",
+    arch: "x86_64",
+  };
+  const at = "2026-02-01T10:00:00Z";
+  const base = {
+    id: "41",
+    name: "Fixture",
+    host: "127.0.0.1",
+    port: 22,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "unknown" as const,
+    maintenance_until: null,
+    inventory_only: true,
+  };
+  const pin = {
+    fingerprint: "SHA256:" + "A".repeat(43),
+    key_type: "ssh-ed25519",
+    pinned_at: "2026-01-01T00:00:00Z",
+  };
+  const detail = {
+    ...base,
+    endpoint_revision: "b".repeat(64),
+    host_key: pin,
+    recorded_facts: fields,
+    recorded_facts_at: at,
+    facts_available: true,
+  };
+  const initial = detailCard(detail);
+  expect(initial.recorded_facts_at).toBe(at);
+  for (const row of [
+    { ...base, status: "host_key_mismatch" as const },
+    base,
+    { ...base, endpoint_revision: "c".repeat(64), host_key: pin },
+  ]) {
+    const narrow = detailCard(
+      row,
+      initial.recorded_facts,
+      initial.recorded_facts_at,
+    );
+    expect(narrow.recorded_facts_at).toBeUndefined();
+    expect(narrow.recorded_facts?.kernel).toBe("");
+  }
+  for (const row of [
+    { ...detail, endpoint_revision: "" },
+    { ...detail, host_key: undefined },
+    { ...detail, host_key: { fingerprint: "", key_type: "", pinned_at: "" } },
+    { ...detail, status: "host_key_mismatch" as const },
+    { ...detail, inventory_only: false },
+  ]) {
+    const projected = detailCard(row);
+    expect(projected.recorded_facts_at).toBeUndefined();
+    expect(projected.recorded_facts?.kernel).toBe("");
+    expect(projected.facts_available).toBeUndefined();
+    expect(
+      matchesFactsObservation(
+        row,
+        { recorded_facts: fields, recorded_facts_at: at },
+        "a".repeat(64),
+        pin,
+      ),
+    ).toBe(false);
+  }
+  for (const prior of [
+    undefined,
+    { ...pin, fingerprint: "" },
+    { ...pin, fingerprint: "SHA256:" + "B".repeat(43) },
+    { ...pin, key_type: "ssh-rsa" },
+    { ...pin, pinned_at: "2026-01-02T00:00:00Z" },
+  ])
+    expect(
+      matchesFactsObservation(
+        initial,
+        { recorded_facts: fields, recorded_facts_at: at },
+        "a".repeat(64),
+        prior,
+      ),
+    ).toBe(false);
+  const legacy = {
+    ...base,
+    inventory_only: false,
+    recorded_facts: fields,
+    recorded_facts_at: "",
+  };
+  expect(detailCard(legacy).recorded_facts).toEqual(fields);
+  expect(
+    detailCard({ ...base, inventory_only: false }, fields, "").recorded_facts,
+  ).toEqual(fields);
 });

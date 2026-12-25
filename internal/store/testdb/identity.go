@@ -20,6 +20,7 @@ var refusal = map[string]string{
 	"issue-session":            "CREATE TRIGGER refusal BEFORE INSERT ON session BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"save-provider":            "CREATE TRIGGER refusal BEFORE INSERT ON setting WHEN NEW.key='oidc' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"touch-session":            "CREATE TRIGGER refusal BEFORE UPDATE OF last_seen_at ON session BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
+	"facts-observation-write":  "CREATE TRIGGER refusal BEFORE INSERT ON meta WHEN NEW.key GLOB 'inventory.facts.*' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"access-observation-write": "CREATE TRIGGER refusal BEFORE INSERT ON meta WHEN NEW.key GLOB 'inventory.access.*' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"server-state-write":       "CREATE TRIGGER refusal BEFORE UPDATE OF status ON server BEGIN SELECT RAISE(ABORT,'fixture refusal'); END",
 	"read-hostkey-denies":      "DROP TABLE setting",
