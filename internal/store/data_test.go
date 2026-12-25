@@ -56,7 +56,7 @@ func TestS0A_6DataAPI(t *testing.T) {
 func TestS0A_6SettingsAndMetadata(t *testing.T) {
 	s := testutil.Storage(t)
 	ctx := context.Background()
-	if v, ok, e := s.GetMeta(ctx, "schema_version"); e != nil || !ok || v != "1" {
+	if v, ok, e := s.GetMeta(ctx, "schema_version"); e != nil || !ok || v != "2" {
 		t.Fatal(v, ok, e)
 	}
 	if e := s.PutMeta(ctx, "schema_version", "0"); e == nil {

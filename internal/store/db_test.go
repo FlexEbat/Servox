@@ -34,40 +34,40 @@ func newStore(t *testing.T) *Store {
 	return s
 }
 func TestS0A_4FreshStorage(t *testing.T) {
+	// This is the original v1 initialization guarantee, retained as an
+	// actual historical fixture. Current serving uses the separate v2 test.
 	dir := privateStoreDir(t)
-	s, e := Open(dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer func() {
-		if e := s.Close(); e != nil {
-			t.Error(e)
+	for _, x := range []struct{ name, table, schema string }{
+		{"main.db", "audit_event", mainV1}, {"metrics.db", "sample_raw", metricsV1},
+	} {
+		db, e := openFile(filepath.Join(dir, x.name))
+		if e != nil {
+			t.Fatal(e)
 		}
-	}()
-	for _, x := range []struct {
-		db          *sql.DB
-		name, table string
-	}{{s.main, "main.db", "audit_event"}, {s.metrics, "metrics.db", "sample_raw"}} {
+		t.Cleanup(func() { _ = db.Close() })
+		if e = migrate(db, x.schema); e != nil {
+			t.Fatal(e)
+		}
 		var v, f, n int
 		var journal string
-		if e = x.db.QueryRow("PRAGMA user_version").Scan(&v); e != nil || v != 1 {
-			t.Fatalf("version=%d, err=%v", v, e)
+		if e = db.QueryRow("PRAGMA user_version").Scan(&v); e != nil || v != 1 {
+			t.Fatal("historical version", v, e)
 		}
-		if e = x.db.QueryRow("PRAGMA foreign_keys").Scan(&f); e != nil || f != 1 {
-			t.Fatalf("foreign_keys=%d, err=%v", f, e)
+		if e = db.QueryRow("PRAGMA foreign_keys").Scan(&f); e != nil || f != 1 {
+			t.Fatal("foreign keys", f, e)
 		}
-		if e = x.db.QueryRow("PRAGMA journal_mode").Scan(&journal); e != nil || journal != "wal" {
-			t.Fatalf("journal=%s, err=%v", journal, e)
+		if e = db.QueryRow("PRAGMA journal_mode").Scan(&journal); e != nil || journal != "wal" {
+			t.Fatal("journal", journal, e)
 		}
-		if e = x.db.QueryRow("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name=?", x.table).Scan(&n); e != nil || n != 1 {
-			t.Fatalf("missing %s: %v", x.table, e)
+		if e = db.QueryRow("SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name=?", x.table).Scan(&n); e != nil || n != 1 {
+			t.Fatal("missing table", x.table, e)
 		}
 		st, err := os.Stat(filepath.Join(dir, x.name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if st.Mode().Perm()&0077 != 0 {
-			t.Errorf("%s is accessible to other users", x.name)
+			t.Fatal("database accessible to other users", x.name)
 		}
 	}
 }

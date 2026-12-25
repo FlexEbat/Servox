@@ -47,7 +47,7 @@ func VerifyExistingAudit(ctx context.Context, dir string) (audit.Verification, e
 	s.main, _ = sql.Open("sqlite", u.String())
 	defer func() { _ = s.main.Close() }()
 	s.main.SetMaxOpenConns(1)
-	if n, e := readVersion(s.main); e != nil || n != supportedVersion {
+	if n, e := readVersionLimit(s.main, mainSchemaVersion); e != nil || !initializedVersion(n, mainSchemaVersion) {
 		return zero, ErrOpenAudit
 	}
 	return s.VerifyAuditChain(ctx)

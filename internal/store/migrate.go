@@ -16,18 +16,28 @@ var mainV1 string
 //go:embed migrations/metrics_001.sql
 var metricsV1 string
 
-const supportedVersion = 1
+//go:embed migrations/main_002.sql
+var mainV2 string
+
+const (
+	// The historical initializer and reader remain explicitly v1.
+	historicalSchemaVersion = 1
+	mainSchemaVersion       = 2
+	metricsSchemaVersion    = 1
+)
 
 type rowReader interface{ QueryRow(string, ...any) *sql.Row }
 
-func readVersion(db rowReader) (int, error) {
+func readVersion(db rowReader) (int, error) { return readVersionLimit(db, historicalSchemaVersion) }
+
+func readVersionLimit(db rowReader, maximum int) (int, error) {
 	var marker int
 	if e := db.QueryRow("PRAGMA user_version").Scan(&marker); e != nil {
 		return 0, e
 	}
 	check := func(n int) error {
-		if n < 0 || n > supportedVersion {
-			return fmt.Errorf("unsupported schema version %d (maximum %d)", n, supportedVersion)
+		if n < 0 || n > maximum {
+			return fmt.Errorf("unsupported schema version %d (maximum %d)", n, maximum)
 		}
 		return nil
 	}
@@ -39,11 +49,17 @@ func readVersion(db rowReader) (int, error) {
 		return 0, e
 	}
 	if exists == 0 {
+		if marker != 0 {
+			return 0, errors.New("schema version marker without metadata")
+		}
 		return 0, nil
 	}
 	var stored string
 	if e := db.QueryRow("SELECT value FROM meta WHERE key='schema_version'").Scan(&stored); e != nil {
 		if errors.Is(e, sql.ErrNoRows) {
+			if marker != 0 {
+				return 0, errors.New("schema version marker without metadata")
+			}
 			return 0, nil
 		}
 		return 0, e
@@ -55,7 +71,7 @@ func readVersion(db rowReader) (int, error) {
 	if e = check(n); e != nil {
 		return 0, e
 	}
-	if marker > 0 && n != marker {
+	if n != marker {
 		return 0, fmt.Errorf("schema versions disagree: %d and %d", marker, n)
 	}
 	return n, nil
@@ -123,24 +139,27 @@ func supportedLegacy(key schemaKey, ddl string, main bool) (legacyTable, bool) {
 }
 
 func migrate(db *sql.DB, schema string) error {
-	var mode string
-	if e := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); e != nil {
+	return initializeSchema(db, schema, historicalSchemaVersion)
+}
+
+func initializeSchema(db *sql.DB, schema string, target int) error {
+	if e := enableWAL(db); e != nil {
 		return e
-	}
-	if !strings.EqualFold(mode, "wal") {
-		return errors.New("SQLite WAL mode unavailable")
 	}
 	tx, e := db.Begin()
 	if e != nil {
 		return e
 	}
 	defer func() { _ = tx.Rollback() }()
-	version, e := readVersion(tx)
+	version, e := readVersionLimit(tx, target)
 	if e != nil {
 		return e
 	}
-	if version == supportedVersion {
+	if version == target {
 		return tx.Commit()
+	}
+	if version != 0 {
+		return errors.New("schema initialization requires unversioned storage")
 	}
 	actual, e := catalog(tx)
 	if e != nil {
@@ -149,6 +168,9 @@ func migrate(db *sql.DB, schema string) error {
 	desired, e := expectedCatalog(schema)
 	if e != nil {
 		return e
+	}
+	if target == mainSchemaVersion && len(actual) != 0 {
+		return errors.New("fresh v2 initialization requires empty storage")
 	}
 	var repairs []legacyTable
 	for key, ddl := range actual {
@@ -187,13 +209,30 @@ func migrate(db *sql.DB, schema string) error {
 		return e
 	}
 	if !maps.Equal(actual, desired) {
-		return errors.New("schema does not match v1 after migration")
+		return errors.New("schema does not match after initialization")
 	}
-	if _, e = tx.Exec("INSERT INTO meta(key,value) VALUES('schema_version','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value"); e != nil {
-		return e
-	}
-	if _, e = tx.Exec("PRAGMA user_version=1"); e != nil {
+	if e = writeSchemaVersion(tx, target); e != nil {
 		return e
 	}
 	return tx.Commit()
+}
+
+// Version values are compile-time migration steps, never external SQL.
+func writeSchemaVersion(tx *sql.Tx, version int) error {
+	var metadata, pragma string
+	switch version {
+	case 1:
+		metadata = "INSERT INTO meta(key,value) VALUES('schema_version','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+		pragma = "PRAGMA user_version=1"
+	case 2:
+		metadata = "INSERT INTO meta(key,value) VALUES('schema_version','2') ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+		pragma = "PRAGMA user_version=2"
+	default:
+		return errors.New("unsupported schema migration target")
+	}
+	if _, e := tx.Exec(metadata); e != nil {
+		return e
+	}
+	_, e := tx.Exec(pragma)
+	return e
 }

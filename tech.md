@@ -1,12 +1,14 @@
 # tech.md: Servox project specification
 
-**Version: v15** (2026-12-25)
+**Version: v16** (2026-12-25)
 
 **Based on template: t1**
 
 **Localization: deferred**
 
 Changelog:
+
+- v16: the owner approved the additive main database v1 to v2 migration with a verified durable pre-upgrade backup and independent rekey coverage for the reserved service-key candidate table. Metrics remains at v1. This is storage preparation only; no key rotation, candidate issuance, activation, remote installation or new server capability is implemented.
 
 - v15: independently opted-in one-time proof of a manually authorized, panel-owned service draft on its exact pinned literal endpoint. The dedicated account and allowlist are owner startup policy; the sealed seed is opened only for its local SSH authentication signature. The public historical result is bound to the card, pin, draft and account and committed with audit. No installation, channel, command, rotation, or activation.
 
@@ -81,6 +83,8 @@ This is the owner's English original, not a translation. The numbered plan descr
 | Later stages and release | Not certified. No deployment, release, broad load acceptance, Rocky Linux run, or branch-protection change is implied by a green current-stage build. |
 
 **Known response-format exception:** ordinary API errors use the JSON envelope in section 7. A recovered handler panic discards buffered API headers/body, logs the request ID without the panic text and returns HTTP 500 with an empty body and the request ID in the header. Do not rely on JSON for this case; no partial response or stack trace is exposed.
+
+**Current storage compatibility:** the owner approved the minimum additive main database schema v2 extension in section 4, with `metrics.db` retained at v1. The initial v1 initializer and refusal of future versions are still verified against real historical fixtures; the current fresh-installation contract is main v2 and metrics v1. The schema-only addition does not complete S4.8 or change the complete-stage boundary. No stored user data is migrated in development; release rollout requires the controlled backup and readiness procedure below.
 
 **Owner decisions:** the repository's original `LICENSE` is Apache-2.0, not a license change for third-party packages. Go is pinned to 1.26.12. The final English README belongs at the end of the documentation work. Signal Desk is the design contract in section 6. GitHub Actions is the primary CI system; Debian is required, and automatic Rocky verification is deferred, not passed. The retained manual fixture is separate from required CI. Automated accessibility evidence does not stand in for manual acceptance.
 
@@ -382,6 +386,19 @@ The run status `unknown` is called "Undetermined" in the UI: the result on the s
 | `created_at`, `rotate_after` | TEXT   |                                                                     |
 | `prev_public_key`           | TEXT    | during rotation, otherwise empty                                    |
 
+| table `server_credential_candidate` | type | constraints |
+| --- | --- | --- |
+| `server_id` | INTEGER | PK NOT NULL, FK `server_credential(server_id)` ON DELETE CASCADE; at most one candidate for an existing credential |
+| `public_key` | TEXT | unique, canonical Ed25519 public wire metadata; 80 characters, fixed algorithm prefix and unpadded public base64 |
+| `private_key_enc` | TEXT | independently sealed 32-byte candidate seed, exact current v1 ciphertext envelope shape; never an API field |
+| `created_at`, `base_created_at` | TEXT | canonical UTC creation timestamps with nine fractional digits |
+| `base_fingerprint` | TEXT | canonical current public SHA256 fingerprint |
+| `binding` | TEXT | lowercase 64-hex digest binding the original card, endpoint, pin and draft identities |
+| `proof_outcome` | TEXT | empty, `verified`, or `unconfirmed`; historical only |
+| `proof_checked_at`, `proof_binding`, `proof_revision` | TEXT | all empty without an observation; otherwise canonical UTC observation timestamp and two lowercase 64-hex digests |
+
+This owner-approved v2 table is storage-only in this release. No current user-facing route creates a candidate, promotes it, or uses its seed. A future candidate lifecycle must require explicit local confirmation, verify canonical metadata and cross-table uniqueness atomically, and bind the proof to both draft identities and the current endpoint and authorization. Its separate encrypted seed uses purpose `server_credential_candidate.private_key_enc` and the existing binary record-ID AAD with the numeric server ID. The existing per-card credential keeps purpose `server_credential.private_key_enc`; ciphertext is never copied across purposes. On v2 rekey the candidate column is explicitly included alongside every existing sealed column and the master-key check in the same transaction. The historical v1 rekey uses the original column set and never upgrades the schema.
+
 | table `host_check`   | type    | constraints                                                             |
 | -------------------- | ------- | ----------------------------------------------------------------------- |
 | `server_id`, `kind`  | INTEGER, TEXT | PK pair; `kind`: `pending_updates`, `pending_security_updates`, `reboot_required` |
@@ -629,6 +646,14 @@ Parameter description (JSON): `{name, type, label_key, required, default, enum_v
 | `value`           | TEXT | JSON                                                           |
 
 `meta` (`key`, `value`) stores the schema version, the master key check string and the audit chain anchor.
+
+### Controlled main database upgrade
+
+An existing initialized `main.db` at v1 is upgraded only on controlled service startup with the current master key, and only while holding the exclusive checked private-directory lock. Other initialized v1 or v2 administration, audit verification and offline rekey operations do not change schema versions; local admin may still initialize a truly fresh installation. Both SQLite version markers must agree and the current source catalog must be the exact supported v1 shape. An established master-key check must verify before schema writes; without one only unprotected pre-secrets storage is accepted. A valid legacy unversioned installation uses the separately preserved historical v1 initializer before this v2 step.
+
+The upgrade holds an immediate SQLite writer reservation without modifying a source row. It validates integrity and foreign keys and copies the committed main database, including committed WAL pages, by the SQLite online backup API to a private temporary file anchored to the held directory. The backup must itself have the exact v1 catalog and markers, pass integrity and foreign-key verification, and authenticate the same current key check. Only then is it synchronized, atomically published without replacement as `main.db.pre-v2` at mode 0600, and the directory synchronized. An existing recovery path is never overwritten or silently reused. The additive table, both main version markers and the exact v2 catalogue/integrity postconditions are committed together in one transaction. Metrics keeps its v1 schema and stored rows. Fresh main databases initialize directly at v2. A coherent current v2 reopen validates the candidate table and creates no new migration backup.
+
+If migration cannot commit, no success is reported. Only a confirmed rollback may discard the backup created by that attempt and only if its inode still matches; an ambiguous commit preserves the recovery copy and reports its location. A still-v1 source with an existing recovery path refuses automatic retry until the owner inspects it. There is no automatic downgrade. A previous v1 binary refuses main v2 before serving, local administration or rekey. To recover, stop every process using the data directory, retain the newer database and any WAL/SHM files in a separate private copy, verify the pre-v2 backup in isolation with the original master key and old binary, and restore only through an explicitly approved controlled rollback. Restoring an older snapshot after new writes would discard those later changes; preserve them rather than silently overwrite. The historical schema test remains v1; current startup, migration, rekey and isolated restoration are separately verified.
 
 Tables of `metrics.db`:
 

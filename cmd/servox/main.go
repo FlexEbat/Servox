@@ -88,7 +88,7 @@ func runProtected(ctx context.Context, args []string, get func(string) string, o
 	if fallback {
 		log.Warn("using the SERVOX_MASTER_KEY environment fallback; prefer a credential file")
 	}
-	storage, e := store.ManagedOpen(c.DataDir, false)
+	storage, e := store.OpenForServe(ctx, c.DataDir, key)
 	if e != nil {
 		_, _ = fmt.Fprintln(errOut, e)
 		return 1

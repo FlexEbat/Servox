@@ -34,19 +34,34 @@ const opaqueOIDC = `SELECT 1 FROM setting AS s,json_tree(s.value) AS j WHERE s.k
 // ManagedOpen holds a shared directory lock for serving, and an exclusive one
 // for offline rekey. An old-key process cannot resume writes after rotation.
 func ManagedOpen(dir string, rotate bool) (*Store, error) {
-	return managedOpen(dir, rotate, rotate)
+	if rotate {
+		return managedOpen(context.Background(), dir, openRekey, nil)
+	}
+	return managedOpen(context.Background(), dir, openServing, nil)
 }
 
-// OpenExisting shares the service lock but never creates a missing data directory
-// or database. Owner policy changes must target a previously initialized installation.
-func OpenExisting(dir string) (*Store, error) { return managedOpen(dir, false, true) }
+// Only service startup supplies an existing master key for a protected upgrade.
+func OpenForServe(ctx context.Context, dir string, key KeyCheck) (*Store, error) {
+	return managedOpen(ctx, dir, openServing, key)
+}
 
-func managedOpen(dir string, rotate, existing bool) (*Store, error) {
+// Compatibility: create a fresh installation for local admin create, or open
+// either supported initialized version without upgrading its schema.
+func OpenForAdmin(dir string) (*Store, error) {
+	return managedOpen(context.Background(), dir, openAdmin, nil)
+}
+
+// Owner policy changes must target a previously initialized installation.
+func OpenExisting(dir string) (*Store, error) {
+	return managedOpen(context.Background(), dir, openExisting, nil)
+}
+
+func managedOpen(ctx context.Context, dir string, intent openIntent, key KeyCheck) (*Store, error) {
 	abs, e := filepath.Abs(dir)
 	if e != nil {
 		return nil, e
 	}
-	if !existing {
+	if intent == openServing || intent == openAdmin {
 		if e = os.MkdirAll(abs, 0700); e != nil {
 			return nil, e
 		}
@@ -57,33 +72,30 @@ func managedOpen(dir string, rotate, existing bool) (*Store, error) {
 	}
 	s := &Store{dir: abs, guard: f}
 	failed := func(err error) (*Store, error) { _ = f.Close(); return nil, err }
-	anchor, e := s.checkedDir()
+	lock := unix.LOCK_SH
+	if intent == openRekey {
+		lock = unix.LOCK_EX
+	}
+	anchor, e := s.lockDirectory(lock, "data directory in use; stop Servox before offline storage maintenance")
 	if e != nil {
 		return failed(e)
 	}
-	lock := unix.LOCK_SH
-	if existing {
-		names := []string{"main.db"}
-		if !rotate {
-			names = append(names, "metrics.db")
-		}
-		for _, name := range names {
-			info, e := os.Lstat(filepath.Join(anchor, name))
-			if e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-				return failed(errors.New("existing " + name + " is required"))
-			}
-		}
-	}
-	if rotate {
-		lock = unix.LOCK_EX
-	}
-	if e = unix.Flock(int(f.Fd()), lock|unix.LOCK_NB); e != nil {
-		return failed(errors.New("data directory in use; stop Servox before rotating the master key"))
-	} // #nosec G115 -- Linux file descriptors fit in int.
-	if e = s.openDatabases(anchor, existing && !rotate); e != nil {
+	if e = s.openDatabases(ctx, anchor, intent, key); e != nil {
 		return failed(e)
 	}
 	return s, nil
+}
+
+// The held directory must be private and still named both before and after
+// changing its lock. No database or backup is opened before this succeeds.
+func (s *Store) lockDirectory(mode int, message string) (string, error) {
+	if _, e := s.checkedDir(); e != nil {
+		return "", e
+	}
+	if e := unix.Flock(int(s.guard.Fd()), mode|unix.LOCK_NB); e != nil {
+		return "", errors.New(message)
+	} // #nosec G115 -- Linux file descriptors fit in int.
+	return s.checkedDir()
 }
 
 func privateDir(info os.FileInfo, owner int) bool {
@@ -109,7 +121,7 @@ const readCheck = "SELECT value FROM meta WHERE key='master_key_check'"
 const writeCheck = "INSERT INTO meta(key,value) VALUES('master_key_check',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
 
 // The frozen encrypted columns and the sealed recovery HMAC key, never user-supplied identifiers.
-const sealedRows = `SELECT 'user.totp_secret_enc' AS purpose,id,totp_secret_enc AS val FROM user WHERE totp_secret_enc<>''
+const sealedRowsV1 = `SELECT 'user.totp_secret_enc' AS purpose,id,totp_secret_enc AS val FROM user WHERE totp_secret_enc<>''
  UNION ALL SELECT 'server_credential.private_key_enc',server_id,private_key_enc FROM server_credential WHERE private_key_enc<>''
  UNION ALL SELECT 'variable.value_enc',id,value_enc FROM variable WHERE value_enc<>''
  UNION ALL SELECT 'channel.config_enc',id,config_enc FROM channel WHERE config_enc<>''
@@ -117,6 +129,30 @@ const sealedRows = `SELECT 'user.totp_secret_enc' AS purpose,id,totp_secret_enc 
  UNION ALL SELECT 'ansible_project.vault_password_enc',id,vault_password_enc FROM ansible_project WHERE vault_password_enc<>''
  UNION ALL SELECT 'oidc.client_secret_enc',0,json_extract(s.value,'$.client_secret_enc') FROM setting AS s WHERE s.key='oidc' AND (` + knownOIDCRoot + `) AND json_type(s.value,'$.client_secret_enc')='text' AND json_extract(s.value,'$.client_secret_enc')<>''
  UNION ALL SELECT 'meta.recovery_hmac',0,value FROM meta WHERE key='recovery_hmac'`
+
+const sealedRowsV2 = sealedRowsV1 + ` UNION ALL SELECT 'server_credential_candidate.private_key_enc',server_id,private_key_enc FROM server_credential_candidate`
+
+const protectedSuffix = ` OR EXISTS(` + opaqueOIDC + `) OR EXISTS(SELECT 1 FROM user WHERE password_hash<>'') OR EXISTS(SELECT 1 FROM session) OR EXISTS(SELECT 1 FROM api_token) OR EXISTS(SELECT 1 FROM recovery_code) OR EXISTS(SELECT 1 FROM meta WHERE (key IN ('setup_active','setup_spent') OR key GLOB 'pre:*') AND value<>'')`
+const protectedV1 = `SELECT EXISTS(SELECT 1 FROM (` + sealedRowsV1 + `))` + protectedSuffix
+const protectedV2 = `SELECT EXISTS(SELECT 1 FROM (` + sealedRowsV2 + `))` + protectedSuffix
+
+func protectedRows(ctx context.Context, q migrationReader, version int) (bool, error) {
+	var existing bool
+	var e error
+	if version == mainSchemaVersion {
+		e = q.QueryRowContext(ctx, protectedV2).Scan(&existing)
+	} else {
+		e = q.QueryRowContext(ctx, protectedV1).Scan(&existing)
+	}
+	return existing, e
+}
+
+func (s *Store) sealedRowsSQL() string {
+	if s.mainVersion == mainSchemaVersion {
+		return sealedRowsV2
+	}
+	return sealedRowsV1
+}
 
 // VerifyKey authenticates the established key without initializing a missing
 // check value. The held shared lock excludes an offline rotation.
@@ -154,8 +190,8 @@ func (s *Store) CheckKey(ctx context.Context, key KeyCheck) error {
 			return e
 		}
 		// Only an empty or pre-secrets store may acquire its first check value.
-		var existing bool
-		if e = tx.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ("+sealedRows+")) OR EXISTS("+opaqueOIDC+") OR EXISTS(SELECT 1 FROM user WHERE password_hash<>'') OR EXISTS(SELECT 1 FROM session) OR EXISTS(SELECT 1 FROM recovery_code) OR EXISTS(SELECT 1 FROM meta WHERE key IN ('setup_active','setup_spent') AND value<>'')").Scan(&existing); e != nil {
+		existing, e := protectedRows(ctx, tx.db, s.mainVersion)
+		if e != nil {
 			return e
 		}
 		if existing {
@@ -183,16 +219,18 @@ func recoveryPath(dir, generation string) string {
 	return filepath.Join(dir, "main-before-rekey-"+hex.EncodeToString(id[:])+".db")
 }
 func backupMain(ctx context.Context, dir, generation string) (ownedSnapshot, error) {
-	// Existing recovery state wins even when there is not enough space for a
-	// second backup. Lstat never follows a previously created entry. Publication
-	// still uses an atomic no-replace link if another writer wins after this check.
-	dest := recoveryPath(dir, generation)
+	return backupAt(ctx, dir, recoveryPath(dir, generation), verifySnapshot)
+}
+
+func backupAt(ctx context.Context, dir, dest string, verify func(context.Context, string) error) (ownedSnapshot, error) {
+	// Refuse any existing filesystem entry before consuming additional space;
+	// publish only by atomic no-replace link as a second check.
 	if _, e := os.Lstat(dest); e == nil {
 		return ownedSnapshot{path: dest}, os.ErrExist
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return ownedSnapshot{}, e
 	}
-	f, e := os.CreateTemp(dir, ".servox-rekey-*.tmp")
+	f, e := os.CreateTemp(dir, ".servox-backup-*.tmp")
 	if e != nil {
 		return ownedSnapshot{}, e
 	}
@@ -201,12 +239,21 @@ func backupMain(ctx context.Context, dir, generation string) (ownedSnapshot, err
 	if e = copyOnline(ctx, dir, target); e != nil {
 		return ownedSnapshot{}, e
 	}
-	return publishSnapshot(ctx, dir, f, target, generation)
+	return publishSnapshotAt(ctx, dir, f, target, dest, verify)
 }
+
 func copyOnline(ctx context.Context, dir, target string) error {
-	source, e := openFile(filepath.Join(dir, "main.db"))
+	name := filepath.Join(dir, "main.db")
+	info, e := regularDatabase(name)
 	if e != nil {
 		return e
+	}
+	if info == nil {
+		return errors.New("backup source is missing")
+	}
+	source, e := connectFile(name)
+	if e != nil {
+		return e // servox-cov:uncovered: SQLite driver registration and the URL encoder are fixed; the subsequent connection acquisition detects source open errors.
 	}
 	defer func() { _ = source.Close() }()
 	conn, e := source.Conn(ctx)
@@ -227,16 +274,24 @@ func copyOnline(ctx context.Context, dir, target string) error {
 	})
 }
 func publishSnapshot(ctx context.Context, dir string, f *os.File, target, generation string) (ownedSnapshot, error) {
-	if e := verifySnapshot(ctx, target); e != nil {
+	return publishSnapshotAt(ctx, dir, f, target, recoveryPath(dir, generation), verifySnapshot)
+}
+
+func publishSnapshotAt(ctx context.Context, dir string, f *os.File, target, finished string, verify func(context.Context, string) error) (ownedSnapshot, error) {
+	if e := verify(ctx, target); e != nil {
 		return ownedSnapshot{}, e
 	}
 	info, statErr := f.Stat()
 	if e := errors.Join(statErr, f.Chmod(0600), f.Sync()); e != nil {
 		return ownedSnapshot{}, e
 	}
-	// One archive name per sealed key generation. An unconfirmed previous
-	// attempt or an unrelated file at that name must never be overwritten.
-	finished := recoveryPath(dir, generation)
+	named, e := os.Lstat(f.Name())
+	if e != nil {
+		return ownedSnapshot{}, e
+	}
+	if !os.SameFile(info, named) {
+		return ownedSnapshot{}, errors.New("temporary backup path replaced")
+	}
 	if e := os.Link(f.Name(), finished); e != nil {
 		if errors.Is(e, os.ErrExist) {
 			return ownedSnapshot{path: finished}, e
@@ -338,7 +393,7 @@ func (s *Store) Rekey(ctx context.Context, old, next KeyCheck, wrap Rewrap) (str
 		if e != nil {
 			return e
 		}
-		changes, e := rotations(ctx, tx.db, wrap)
+		changes, e := rotations(ctx, tx.db, s.sealedRowsSQL(), wrap)
 		if e != nil {
 			return e
 		}
@@ -347,7 +402,7 @@ func (s *Store) Rekey(ctx context.Context, old, next KeyCheck, wrap Rewrap) (str
 		if _, e = tx.db.ExecContext(ctx, `CREATE TEMP TABLE rekey_values AS SELECT json_extract(value,'$.P') AS p,json_extract(value,'$.ID') AS id,json_extract(value,'$.V') AS v FROM json_each(?)`, string(payload)); e != nil {
 			return e
 		}
-		if _, e = tx.db.ExecContext(ctx, applyRekey); e != nil {
+		if _, e = tx.db.ExecContext(ctx, s.applyRekeySQL()); e != nil {
 			return e
 		}
 		if _, e := s.checkedDir(); e != nil {
@@ -369,8 +424,8 @@ func (s *Store) Rekey(ctx context.Context, old, next KeyCheck, wrap Rewrap) (str
 	}
 	return filepath.Join(s.dir, filepath.Base(backup.path)), e
 }
-func rotations(ctx context.Context, tx *sql.Tx, wrap Rewrap) ([]replacement, error) {
-	rows, e := tx.QueryContext(ctx, sealedRows)
+func rotations(ctx context.Context, tx *sql.Tx, query string, wrap Rewrap) ([]replacement, error) {
+	rows, e := tx.QueryContext(ctx, query)
 	if e != nil {
 		return nil, e
 	}
@@ -391,7 +446,7 @@ func rotations(ctx context.Context, tx *sql.Tx, wrap Rewrap) ([]replacement, err
 	return changes, rows.Err()
 }
 
-const applyRekey = `UPDATE user AS t SET totp_secret_enc=r.v FROM rekey_values AS r WHERE r.p='user.totp_secret_enc' AND r.id=t.id;
+const rekeyUpdates = `UPDATE user AS t SET totp_secret_enc=r.v FROM rekey_values AS r WHERE r.p='user.totp_secret_enc' AND r.id=t.id;
 UPDATE server_credential AS t SET private_key_enc=r.v FROM rekey_values AS r WHERE r.p='server_credential.private_key_enc' AND r.id=t.server_id;
 UPDATE variable AS t SET value_enc=r.v FROM rekey_values AS r WHERE r.p='variable.value_enc' AND r.id=t.id;
 UPDATE channel AS t SET config_enc=r.v FROM rekey_values AS r WHERE r.p='channel.config_enc' AND r.id=t.id;
@@ -399,4 +454,15 @@ UPDATE ansible_project AS t SET git_key_enc=r.v FROM rekey_values AS r WHERE r.p
 UPDATE ansible_project AS t SET vault_password_enc=r.v FROM rekey_values AS r WHERE r.p='ansible_project.vault_password_enc' AND r.id=t.id;
 UPDATE meta AS t SET value=r.v FROM rekey_values AS r WHERE r.p='meta.recovery_hmac' AND r.id=0 AND t.key='recovery_hmac';
 UPDATE setting AS t SET value=json_set(value,'$.client_secret_enc',r.v) FROM rekey_values AS r WHERE r.p='oidc.client_secret_enc' AND r.id=0 AND t.key='oidc';
+`
+
+const applyRekeyV1 = rekeyUpdates + "DROP TABLE rekey_values;"
+const applyRekeyV2 = rekeyUpdates + `UPDATE server_credential_candidate AS t SET private_key_enc=r.v FROM rekey_values AS r WHERE r.p='server_credential_candidate.private_key_enc' AND r.id=t.server_id;
 DROP TABLE rekey_values;`
+
+func (s *Store) applyRekeySQL() string {
+	if s.mainVersion == mainSchemaVersion {
+		return applyRekeyV2
+	}
+	return applyRekeyV1
+}
