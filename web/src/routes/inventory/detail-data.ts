@@ -87,6 +87,12 @@ export function detailCard(v: Server, previous?: RecordedFacts): Server {
     ...(recordedTopology(v.jump_topology)
       ? { jump_topology: recordedTopology(v.jump_topology) }
       : {}),
+    ...(v.inventory_only === true &&
+    endpointRevision(v.endpoint_revision) &&
+    storedHostKey(v.host_key)?.fingerprint &&
+    recordedAccessCheck(v.last_access_check)
+      ? { last_access_check: recordedAccessCheck(v.last_access_check) }
+      : {}),
     recorded_facts: recordedFacts(
       v.recorded_facts === undefined ? previous : v.recorded_facts,
     ),
@@ -102,6 +108,26 @@ export function recordedInstant(v: unknown): string {
     Number.isFinite(Date.parse(v))
     ? v
     : "";
+}
+export interface RecordedAccessCheck {
+  state: "verified" | "unconfirmed";
+  at: string;
+}
+export function recordedAccessCheck(
+  v: unknown,
+): RecordedAccessCheck | undefined {
+  const x = object(v);
+  if (x.state !== "verified" && x.state !== "unconfirmed") return undefined;
+  const at = recordedInstant(x.at);
+  if (
+    !at ||
+    at.startsWith("0000") ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$/.test(at)
+  )
+    return undefined;
+  if (new Date(at).toISOString().slice(0, 23) !== at.slice(0, 23))
+    return undefined;
+  return { state: x.state, at };
 }
 const typeOrder = [
   "ssh-ed25519",

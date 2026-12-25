@@ -92,6 +92,7 @@ async function stub(
     verifyReply: null as KeyReply | null,
     endpointRevision: firstRevision as unknown,
     port: 2207,
+    lastAccessCheck: undefined as unknown,
     successfulObservations: 0,
     calls: [] as { method: string; body: unknown; noBearer: boolean }[],
     respond: null as KeyReply | null,
@@ -177,6 +178,7 @@ async function stub(
           port: state.port,
           host_key: opts.archive ? emptyPin : state.hostKey,
           status: opts.recordedStatus ?? base.status,
+          last_access_check: state.lastAccessCheck,
           ...(opts.topology !== undefined
             ? { jump_topology: opts.topology }
             : {}),
@@ -1717,3 +1719,130 @@ test("Nontrustworthy HTTP refuses draft metadata and replacement before a reques
   expect(initial.state.accepts).toEqual([]);
   expect(initial.state.foreign).toBe(0);
 });
+
+test("Durable access observation remains historical and refreshes after explicit verification", async ({
+  page,
+}) => {
+  const f = await stub(page, { secure: true, fresh: true, hostKey: olderPin });
+  await page.goto(f.root + "/servers/41");
+  await tab(page, "Проверка доступа").click();
+  const begin = page.getByRole("button", {
+    name: "Ввести данные доступа",
+    exact: true,
+  });
+  const submit = async () => {
+    await begin.click();
+    await page
+      .getByLabel("Имя пользователя узла", { exact: true })
+      .fill("sample");
+    await page
+      .getByLabel("Пароль узла", { exact: true })
+      .fill("synthetic-local-only");
+    await page
+      .getByRole("button", { name: "Проверить доступ один раз", exact: true })
+      .click();
+  };
+  f.state.verifyReply = async (r) => {
+    f.state.lastAccessCheck = {
+      state: "unconfirmed",
+      at: "2026-02-01T10:00:00.000000000Z",
+    };
+    await f.fail(r, 502, "auth_failed");
+  };
+  await submit();
+  await expect(
+    page.getByText("Вход не был подтверждён", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Проверка доступа не пройдена.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Пароль узла", { exact: true })).toHaveCount(0);
+  expect(f.state.verifications).toHaveLength(1);
+  await page.setViewportSize({ width: 320, height: 780 });
+  await accessibility(page);
+  f.state.verifyReply = async (r) => {
+    f.state.lastAccessCheck = {
+      state: "verified",
+      at: "2026-02-01T10:00:01.000000000Z",
+    };
+    await r.fulfill({ json: { verified: true } });
+  };
+  await submit();
+  await expect(
+    page.getByText("Доступность не проверялась", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Доступ подтверждён в момент проверки.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Вход был подтверждён", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Сохранённая пометка: отказ во входе", { exact: true }),
+  ).toHaveCount(0);
+  expect(f.state.verifications).toHaveLength(2);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+for (const code of ["conflict_state", "host_key_mismatch"] as const) {
+  test(
+    "Stale pin invalidates verified access history: " + code,
+    async ({ page }) => {
+      const f = await stub(page, {
+        secure: true,
+        fresh: true,
+        hostKey: olderPin,
+      });
+      f.state.lastAccessCheck = {
+        state: "verified",
+        at: "2026-02-01T10:00:00.000000000Z",
+      };
+      await page.goto(f.root + "/servers/41");
+      const history = page.getByText("Вход был подтверждён", { exact: false });
+      await expect(history).toBeVisible();
+      await tab(page, "Проверка доступа").click();
+      await page
+        .getByRole("button", { name: "Ввести данные доступа", exact: true })
+        .click();
+      await page
+        .getByLabel("Имя пользователя узла", { exact: true })
+        .fill("sample");
+      await page
+        .getByLabel("Пароль узла", { exact: true })
+        .fill("synthetic-local-only");
+      f.state.verifyReply = async (r) => {
+        if (code === "conflict_state") {
+          f.state.hostKey = { ...key, pinned_at: "2026-02-01T11:00:00Z" };
+          f.state.endpointRevision = nextRevision;
+          f.state.lastAccessCheck = undefined;
+        }
+        await f.fail(r, 409, code);
+      };
+      await page
+        .getByRole("button", { name: "Проверить доступ один раз", exact: true })
+        .click();
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(history).toHaveCount(0);
+      await expect(tab(page, "Проверка доступа")).toHaveCount(0);
+      await expect(page.getByLabel("Пароль узла", { exact: true })).toHaveCount(
+        0,
+      );
+      expect(f.state.details).toBe(1);
+      expect(f.state.verifications).toHaveLength(1);
+      await page
+        .getByRole("button", {
+          name: "Обновить сохранённое состояние",
+          exact: true,
+        })
+        .click();
+      await expect(tab(page, "Проверка доступа")).toBeVisible();
+      if (code === "conflict_state") await expect(history).toHaveCount(0);
+      else await expect(history).toBeVisible();
+      expect(f.state.details).toBe(2);
+      expect(f.state.verifications).toHaveLength(1);
+      expect(f.state.foreign).toBe(0);
+      expect(f.state.unexpected).toBe(0);
+    },
+  );
+}

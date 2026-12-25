@@ -50,6 +50,8 @@ const localInventoryRow = `(EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.c
  AND s.jump_server_id IS NULL
  AND s.os_id='' AND s.os_version='' AND s.kernel='' AND s.arch=''
  AND (s.last_error='' OR (s.status='host_key_mismatch' AND s.last_error='host_key_mismatch') OR (s.status='offline' AND s.last_error='dns_unreachable')) AND s.last_seen_at=''
+ AND (NOT EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.access.'||s.id)
+ OR (s.host_key_fingerprint<>'' AND EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.access.'||s.id AND servox_access_observation_valid(m.value)=1)))
  AND ((NOT EXISTS(SELECT 1 FROM server_credential c WHERE c.server_id=s.id)
   AND NOT EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id))
  OR (s.host_key_fingerprint<>'' AND EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id AND m.value='local-v1')
@@ -70,7 +72,7 @@ const inventoryStatus = `s.status`
 const inventoryFields = `s.id,s.name,s.host,s.port,s.group_id,s.country,s.description,` + inventoryStatus + `,
  NULLIF(s.maintenance_until,''),(SELECT json_group_array(tag ORDER BY tag) FROM server_tag t WHERE t.server_id=s.id),(` + localInventoryRow + `)`
 const inventoryColumns = `SELECT ` + inventoryFields + ` FROM server s`
-const inventoryDetailColumns = `SELECT ` + inventoryFields + `, s.os_id,s.os_version,s.kernel,s.arch,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at FROM server s`
+const inventoryDetailColumns = `SELECT ` + inventoryFields + `, s.os_id,s.os_version,s.kernel,s.arch,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at,COALESCE((SELECT m.value FROM meta m WHERE m.key='inventory.access.'||s.id),'') FROM server s`
 const catalogWhere = ` WHERE (?1=0 OR s.group_id=?1) AND (?2='' OR s.country=?2)
  AND (?3='' OR EXISTS(SELECT 1 FROM server_tag t WHERE t.server_id=s.id AND t.tag=?3))
  AND (?4='' OR ` + inventoryStatus + `=?4) AND (?5='' OR instr(servox_fold(s.name),?5)>0 OR instr(servox_fold(s.host),?5)>0)`
@@ -82,10 +84,10 @@ func scanInventoryRow(row scanner, detail *InventoryDetail) (InventoryServer, er
 	var s InventoryServer
 	var tags string
 	fields := []any{&s.ID, &s.Name, &s.Host, &s.Port, &s.GroupID, &s.Country, &s.Description, &s.Status, &s.MaintenanceUntil, &tags, &s.InventoryOnly}
-	var created, updated string
+	var created, updated, observation string
 	if detail != nil {
 		facts := &detail.RecordedFacts
-		fields = append(fields, &facts.OSID, &facts.OSVersion, &facts.Kernel, &facts.Arch, &created, &updated, &detail.HostKey.Fingerprint, &detail.HostKey.KeyType, &detail.HostKey.PinnedAt)
+		fields = append(fields, &facts.OSID, &facts.OSVersion, &facts.Kernel, &facts.Arch, &created, &updated, &detail.HostKey.Fingerprint, &detail.HostKey.KeyType, &detail.HostKey.PinnedAt, &observation)
 	}
 	e := row.Scan(fields...)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -106,6 +108,7 @@ func scanInventoryRow(row scanner, detail *InventoryDetail) (InventoryServer, er
 	}
 	if detail != nil && s.InventoryOnly {
 		detail.EndpointRevision = endpointRevision(s.ID, s.Name, s.Host, s.Port, created, updated, detail.HostKey)
+		detail.LastAccessCheck = parseAccessObservation(observation)
 	}
 	if detail != nil && !s.InventoryOnly {
 		detail.HostKey = HostKeyPin{}
@@ -153,7 +156,7 @@ func (t *AuthTx) InventoryHostKeyTarget(id int64) (HostKeyTarget, error) {
 	var v HostKeyTarget
 	var created string
 	var local bool
-	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at,("+localInventoryRow+"),s.status,EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id) FROM server s WHERE s.id=?", id).Scan(&v.Name, &v.Host, &v.Port, &created, &v.UpdatedAt, &v.Pin.Fingerprint, &v.Pin.KeyType, &v.Pin.PinnedAt, &local, &v.Status, &v.HasDraft)
+	e := t.db.QueryRowContext(t.ctx, "SELECT s.name,s.host,s.port,s.created_at,s.updated_at,s.host_key_fingerprint,s.host_key_type,s.host_key_pinned_at,("+localInventoryRow+"),s.status,s.last_error,EXISTS(SELECT 1 FROM meta m WHERE m.key='inventory.key.'||s.id) FROM server s WHERE s.id=?", id).Scan(&v.Name, &v.Host, &v.Port, &created, &v.UpdatedAt, &v.Pin.Fingerprint, &v.Pin.KeyType, &v.Pin.PinnedAt, &local, &v.Status, &v.LastError, &v.HasDraft)
 	if errors.Is(e, sql.ErrNoRows) {
 		return HostKeyTarget{}, ErrInventoryNotFound
 	}
@@ -324,7 +327,7 @@ func (t *AuthTx) ForgetInventoryServer(id int64, confirmed string) error {
 	if busy {
 		return ErrInventoryBusy
 	}
-	if e = t.exec("DELETE FROM meta WHERE key IN (?,?)", "inventory.card."+strconv.FormatInt(id, 10), serviceKeyMarker(id)); e != nil {
+	if e = t.exec("DELETE FROM meta WHERE key IN (?,?,?)", "inventory.card."+strconv.FormatInt(id, 10), serviceKeyMarker(id), accessObservationMarker(id)); e != nil {
 		return e
 	}
 	// Completed job/terminal records retain their immutable server_name; their

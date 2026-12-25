@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { APIError } from "../../lib/api";
 import {
   recordedFacts,
+  recordedAccessCheck,
   keyObservation,
   keyObservations,
   inspectionFault,
@@ -389,4 +390,62 @@ it("requires a complete ordered list of unique supported key types matching the 
     { ...first, fingerprint: 17, keys: [first] },
   ])
     expect(keyObservations(invalid)).toBeNull();
+});
+
+it("accepts only fixed historical access outcomes with canonical UTC instants", () => {
+  const at = "2026-02-01T10:00:00.000000000Z";
+  for (const state of ["verified", "unconfirmed"]) {
+    expect(recordedAccessCheck({ state, at, private: "ignored" })).toEqual({
+      state,
+      at,
+    });
+  }
+  for (const invalid of [
+    undefined,
+    null,
+    [],
+    {},
+    { state: "auth_failed", at },
+    { state: "verified", at: "" },
+    { state: "verified", at: "0000-01-01T10:00:00.000000000Z" },
+    { state: "verified", at: "2026-02-01T10:00:00Z" },
+    { state: "verified", at: "2026-02-31T10:00:00.000000000Z" },
+    { state: "verified", at: "2026-02-01T10:00:00.000000000+00:00" },
+  ]) {
+    expect(recordedAccessCheck(invalid)).toBeUndefined();
+  }
+  const card = {
+    id: "41",
+    name: "Sample",
+    host: "127.0.0.1",
+    port: 22,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "unknown" as const,
+    maintenance_until: null,
+    inventory_only: true,
+    endpoint_revision: "a".repeat(64),
+    host_key: {
+      fingerprint: "SHA256:" + "A".repeat(43),
+      key_type: "ssh-ed25519",
+      pinned_at: at,
+    },
+    last_access_check: { state: "verified" as const, at },
+  };
+  expect(detailCard(card).last_access_check).toEqual({ state: "verified", at });
+  for (const endpoint_revision of ["", "invalid", undefined])
+    expect(
+      detailCard({ ...card, endpoint_revision }).last_access_check,
+    ).toBeUndefined();
+  expect(
+    detailCard({ ...card, inventory_only: false }).last_access_check,
+  ).toBeUndefined();
+  expect(
+    detailCard({ ...card, host_key: undefined }).last_access_check,
+  ).toBeUndefined();
+  expect(
+    detailCard({ ...card, last_access_check: undefined }).last_access_check,
+  ).toBeUndefined();
 });

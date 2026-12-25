@@ -18,7 +18,7 @@
   import { detailCard, endpointRevision } from "./detail-data";
 
   import { api, APIError } from "../../lib/api";
-  import { tr, type Phase, type PageData } from "../identity/model";
+  import { tr, displayTime, type Phase, type PageData } from "../identity/model";
   import type { Me } from "../types";
   import {
     groupName,
@@ -47,6 +47,7 @@
   let staleReason = $state<"keyStale" | "pinProofChanged">("keyStale");
   let accessIssue = $state<TextKey | null>(null);
   let serviceNotice = $state<TextKey | null>(null);
+  let statusRefreshFailed = $state(false);
   let activeTab = $state("overview"),
     maintenancePending = $state(false);
   let gen = 0,
@@ -109,6 +110,7 @@
   async function load() {
     const rev = ++gen;
     phase = "loading";
+    statusRefreshFailed = false;
     try {
       const v = await api<Server>("/servers/" + id);
       if (rev !== gen) return;
@@ -136,6 +138,35 @@
     await load();
     await focusCard();
   }
+  // Reload only the saved card; keep the completed verification result visible.
+  // Never start a new SSH attempt or keep any credential for this local read.
+  async function refreshObservation(serverID: string, shown: string) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown
+    )
+      return;
+    const rev = ++gen;
+    statusRefreshFailed = false;
+    try {
+      const v = await api<Server>("/servers/" + serverID);
+      if (
+        rev !== gen ||
+        item?.id !== serverID ||
+        endpointRevision(item.endpoint_revision) !== shown
+      )
+        return;
+      if (!v || v.id !== serverID) throw Error();
+      item = detailCard(v);
+    } catch {
+      if (
+        rev === gen &&
+        item?.id === serverID &&
+        endpointRevision(item.endpoint_revision) === shown
+      )
+        statusRefreshFailed = true;
+    }
+  }
   function invalidateEndpoint(
     serverID: string,
     shown: string,
@@ -146,7 +177,12 @@
       endpointRevision(item.endpoint_revision) !== shown
     )
       return;
-    item = { ...item, endpoint_revision: "", host_key: undefined };
+    item = {
+      ...item,
+      endpoint_revision: "",
+      host_key: undefined,
+      last_access_check: undefined,
+    };
     staleReason = reason;
     void focusCard();
   }
@@ -270,7 +306,11 @@
   <div class="catalog-card-heading">
     <h2>{card.name}</h2><p class="inventory-state">{statusText(card.status,!card.inventory_only)}</p>
     <p>{tr(card.status==='host_key_mismatch'?'invMismatchHint':card.status==='offline'?'invOfflineHint':card.inventory_only?'invStatusHint':'invStoredHint')}</p>
-    {#if card.inventory_only!==true}<p>{tr('invReadonly')}</p>{/if}
+    {#if card.inventory_only!==true}<p>{tr('invReadonly')}</p>{:else}
+      {#if card.last_access_check}<dl class="identity-facts"><div><dt>{tr('invAccessHistory')}</dt><dd>{tr(card.last_access_check.state==='verified'?'invAccessVerified':'invAccessUnconfirmed')} <time datetime={card.last_access_check.at} title={card.last_access_check.at}>{displayTime(card.last_access_check.at,me.user.locale,me.user.timezone)}</time></dd></div></dl><p>{tr('invAccessHistoryHint')}</p>{/if}
+      {#if statusRefreshFailed}<p role="status">{tr('invRefreshStatusFailed')}</p>{/if}
+      <button type="button" class="secondary" onclick={()=>void refreshObservation(card.id, endpointRevision(card.endpoint_revision))}>{tr('invRefreshStatus')}</button>
+    {/if}
   </div>
   <div class="catalog-tabs"><Tabs label={tr('cardSections')} items={tabs} active={visibleTab} onchange={selectTab}>
     {#snippet panel(section)}
@@ -291,7 +331,7 @@
       {:else if section==='maintenance'}<div class="identity-stack"><RecordedDeadline until={card.maintenance_until} locale={me.user.locale} zone={me.user.timezone} readOnly={!operator}/>
           {#if operator}<Maintenance item={card} changed={snapshot} onbusy={v=>maintenancePending=v}/>{/if}</div>
       {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard} {staleReason}/>{/key}
-      {:else if section==='access'&&mayVerify}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<VerifyAccess item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateAccess}/>{/key}
+      {:else if section==='access'&&mayVerify}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<VerifyAccess item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateAccess} observed={refreshObservation}/>{/key}
       {:else if section==='service'&&mayService}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<ServiceKey item={card} {me} {fresh} notice={serviceNotice} invalidate={()=>fresh=''} renew={refreshIdentity} refresh={refreshCard} changed={serviceChanged} stale={invalidateService}/>{/key}
       {/if}
     {/snippet}

@@ -43,13 +43,10 @@ func (t *AuthTx) ObserveHostKeys(id int64, revision string, proofs []HostKeyPin)
 			match = true
 		}
 	}
-	if row.Pin.Fingerprint == "" {
-		return false, t.exec("UPDATE server SET status='unknown',last_error='' WHERE id=? AND status='offline' AND last_error='dns_unreachable'", id)
+	if row.Pin.Fingerprint != "" && !match {
+		return t.observeLocalState(id, row, identityMismatch)
 	}
-	if !match {
-		return t.changed("UPDATE server SET status='host_key_mismatch',last_error='host_key_mismatch' WHERE id=? AND status IN ('unknown','offline')", id)
-	}
-	return false, t.exec("UPDATE server SET status='unknown',last_error='' WHERE id=? AND (status='host_key_mismatch' OR (status='offline' AND last_error='dns_unreachable'))", id)
+	return t.observeLocalState(id, row, identityMatched)
 }
 
 // AcceptHostKeyPin publishes a verified explicit trust decision locally. It
@@ -65,6 +62,11 @@ func (t *AuthTx) AcceptHostKeyPin(id int64, revision string, old, next HostKeyPi
 	updated, e := nextInventoryTimestamp(row.UpdatedAt, now)
 	if e != nil {
 		return e
+	}
+	if row.Pin.Fingerprint != next.Fingerprint || row.Pin.KeyType != next.KeyType {
+		if e = t.exec("DELETE FROM meta WHERE key=?", accessObservationMarker(id)); e != nil {
+			return e
+		}
 	}
 	if e = t.exec("UPDATE server SET host_key_fingerprint=?,host_key_type=?,host_key_pinned_at=?,status='unknown',last_error='',updated_at=? WHERE id=?", next.Fingerprint, next.KeyType, stamp(now), updated, id); e != nil {
 		return e
@@ -82,7 +84,7 @@ func (t *AuthTx) FlagHostKeyMismatch(id int64, revision string) (bool, error) {
 	if row.Revision != revision || row.Pin.Fingerprint == "" {
 		return false, ErrInventoryConflict
 	}
-	return t.changed("UPDATE server SET status='host_key_mismatch',last_error='host_key_mismatch' WHERE id=? AND status IN ('unknown','offline')", id)
+	return t.observeLocalState(id, row, identityMismatch)
 }
 
 // DNS failure is a recorded observation, not an authenticated connectivity
@@ -95,5 +97,6 @@ func (t *AuthTx) RecordDNSOffline(id int64, revision string) error {
 	if row.Revision != revision {
 		return ErrInventoryConflict
 	}
-	return t.exec("UPDATE server SET status='offline',last_error='dns_unreachable' WHERE id=? AND status IN ('unknown','offline')", id)
+	_, e = t.observeLocalState(id, row, dnsUnavailable)
+	return e
 }

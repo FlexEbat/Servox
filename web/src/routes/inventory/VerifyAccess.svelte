@@ -4,7 +4,7 @@
   import FormField from "../../lib/ui/FormField.svelte";
   import Select from "../../lib/ui/Select.svelte";
   import ConfirmStep from "../ConfirmStep.svelte";
-  import { api } from "../../lib/api";
+  import { api, APIError } from "../../lib/api";
   import { tr } from "../identity/model";
   import { endpointRevision } from "./detail-data";
   import {
@@ -25,6 +25,7 @@
     invalidate,
     renew,
     stale,
+    observed,
   }: {
     item: Server;
     me: Me;
@@ -32,6 +33,7 @@
     invalidate: () => void;
     renew: () => Promise<void>;
     stale: (id: string, shown: string, reason: TextKey) => void;
+    observed: (id: string, shown: string) => Promise<void>;
   } = $props();
   let mode = $state<"idle" | "step" | "form" | "pending" | "done" | "failed">(
       "idle",
@@ -258,6 +260,7 @@
         return;
       if (!proofAccepted(response)) throw Error();
       mode = "done";
+      void observed(serverID, sent);
       await tick();
       startButton?.focus();
     } catch (e) {
@@ -274,6 +277,12 @@
         return;
       }
       fail(key);
+      if (
+        e instanceof APIError &&
+        e.status === 502 &&
+        e.detail.error.code === "auth_failed"
+      )
+        void observed(serverID, sent);
     } finally {
       body = null;
       secret = "";

@@ -2,6 +2,7 @@ import type {
   RecordedFacts,
   StoredHostKey,
   RecordedTopology,
+  RecordedAccessCheck,
 } from "./detail-data";
 import { APIError } from "../../lib/api";
 import { ru, type TextKey } from "../../i18n/ru";
@@ -57,6 +58,7 @@ export interface Server extends CardValues {
   endpoint_revision?: string;
   host_key?: StoredHostKey;
   jump_topology?: RecordedTopology;
+  last_access_check?: RecordedAccessCheck;
 }
 export interface Draft {
   name: string;
