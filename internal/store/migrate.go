@@ -146,6 +146,12 @@ func initializeSchema(db *sql.DB, schema string, target int) error {
 	if e := enableWAL(db); e != nil {
 		return e
 	}
+	return initializeSchemaBody(db, schema, target)
+}
+
+// The same initialization transaction also builds a standalone in-memory
+// image for an empty optional metrics database, without a pathname write.
+func initializeSchemaBody(db *sql.DB, schema string, target int) error {
 	tx, e := db.Begin()
 	if e != nil {
 		return e

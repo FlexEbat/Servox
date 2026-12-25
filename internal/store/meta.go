@@ -242,13 +242,19 @@ func absentSnapshotFamily(path string) error {
 	}
 	return absentSnapshotCompanions(path)
 }
-func ownedSnapshotPath(path string, identity os.FileInfo) error {
+func ownedFilePath(path string, identity os.FileInfo) error {
 	current, e := os.Lstat(path)
 	if e != nil {
 		return e
 	}
 	if identity == nil || !current.Mode().IsRegular() || current.Mode().Perm() != 0600 || !os.SameFile(identity, current) {
 		return errors.New("recovery file identity or private mode changed")
+	}
+	return nil
+}
+func ownedSnapshotPath(path string, identity os.FileInfo) error {
+	if e := ownedFilePath(path, identity); e != nil {
+		return e
 	}
 	return absentSnapshotCompanions(path)
 }

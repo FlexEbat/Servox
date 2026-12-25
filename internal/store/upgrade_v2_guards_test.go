@@ -455,12 +455,12 @@ func TestMainV2InitializationFailureBoundaries(t *testing.T) {
 	if e := initializeStorage(t.Context(), root, &main, &dormant, openServing, nil); e == nil {
 		t.Fatal("unavailable main WAL undisclosed")
 	}
-	if e := configureStorage(closed, nil, openRekey); e == nil {
+	if e := configureStorage(closed, nil, openRekey, false); e == nil {
 		t.Fatal("storage configuration skipped failed main WAL")
 	}
 	_, db, metric, _ := legacyV1Fixture(t, false)
 	defer func() { _ = db.Close(); _ = metric.Close() }()
-	if e := configureStorage(db, closed, openServing); e == nil {
+	if e := configureStorage(db, closed, openServing, false); e == nil {
 		t.Fatal("storage configuration skipped failed metrics WAL")
 	}
 	if e := os.Mkdir(filepath.Join(root, "main.db"), 0700); e != nil {

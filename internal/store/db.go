@@ -44,7 +44,7 @@ func openFile(path string) (*sql.DB, error) {
 // Both normal startup and owner maintenance have already established the
 // database files. Do not silently recreate one lost before SQLite's lazy open.
 func connectFile(path string) (*sql.DB, error) { return connectFileMode(path, false) }
-func connectFileMode(path string, immediate bool) (*sql.DB, error) {
+func databaseDSN(path string, immediate bool) string {
 	u := url.URL{Scheme: "file", Path: path}
 	q := u.Query()
 	q.Set("mode", "rw")
@@ -56,7 +56,10 @@ func connectFileMode(path string, immediate bool) (*sql.DB, error) {
 		q.Add("_pragma", "synchronous(FULL)")
 	}
 	u.RawQuery = q.Encode()
-	db, e := sql.Open("sqlite", u.String())
+	return u.String()
+}
+func connectFileMode(path string, immediate bool) (*sql.DB, error) {
+	db, e := sql.Open("sqlite", databaseDSN(path, immediate))
 	if e != nil {
 		return nil, e // servox-cov:uncovered: The sqlite driver is registered at initialization and the URI is built by net/url.
 	}
@@ -182,8 +185,10 @@ func (s *Store) openDatabasePair(ctx context.Context, anchor string, intent open
 		return e
 	}
 	metrics, e := inspectStorageFile(anchor, "metrics.db", metricsSchemaVersion, priorMetrics)
+	var publication ownedSnapshot
 	defer func() {
 		if err != nil {
+			err = metricsRestoreError(s.dir, publication, err)
 			for _, f := range []storageFile{main, metrics} {
 				if f.db != nil {
 					err = errors.Join(err, f.db.Close())
@@ -228,7 +233,7 @@ func (s *Store) openDatabasePair(ctx context.Context, anchor string, intent open
 		return s.openDatabasePair(ctx, anchor, intent, key, true, main.info, metrics.info)
 	}
 	if restoreMetrics {
-		if e = s.restoreMissingMetrics(ctx, anchor, &main, &metrics, key); e != nil {
+		if publication, e = s.restoreMissingMetrics(ctx, anchor, &main, &metrics, key); e != nil {
 			return e
 		}
 	} else if initialize {
@@ -244,13 +249,15 @@ func (s *Store) openDatabasePair(ctx context.Context, anchor string, intent open
 		main.version = mainSchemaVersion
 	}
 	s.mainVersion = main.version
-	if main.version == mainSchemaVersion {
-		if e = verifyCandidateSchema(s.main); e != nil {
+	if !restoreMetrics {
+		if main.version == mainSchemaVersion {
+			if e = verifyCandidateSchema(s.main); e != nil {
+				return e
+			}
+		}
+		if e = configureStorage(s.main, s.metrics, intent, false); e != nil {
 			return e
 		}
-	}
-	if e = configureStorage(s.main, s.metrics, intent); e != nil {
-		return e
 	}
 	if exclusive && intent != openRekey {
 		return s.servingLock()
@@ -262,25 +269,42 @@ func (s *Store) openDatabasePair(ctx context.Context, anchor string, intent open
 // current catalog, integrity, exact established master key and the same held
 // directory/source identity before creating a new empty metrics database.
 // This path is reached only under the exclusive lock and with no metrics file.
-func (s *Store) restoreMissingMetrics(ctx context.Context, anchor string, main, metrics *storageFile, key KeyCheck) error {
+func (s *Store) restoreMissingMetrics(ctx context.Context, anchor string, main, metrics *storageFile, key KeyCheck) (ownedSnapshot, error) {
 	if e := checkMigrationCatalog(main.db, mainV1+mainV2, mainSchemaVersion); e != nil {
-		return e
+		return ownedSnapshot{}, e
 	}
 	if e := checkMigrationIntegrity(ctx, main.db); e != nil {
-		return e
+		return ownedSnapshot{}, e
 	}
 	if e := verifyEstablishedRestoreKey(ctx, main.db, key); e != nil {
-		return e
+		return ownedSnapshot{}, e
 	}
-	if e := s.checkMigrationSource(anchor, main.info); e != nil {
-		return e
+	checkSource := func() error { return s.checkMigrationSource(anchor, main.info) }
+	if e := checkSource(); e != nil {
+		return ownedSnapshot{}, e
 	}
+	var snapshot ownedSnapshot
 	var e error
-	metrics.db, e = createMissingMetrics(anchor)
+	metrics.db, snapshot, e = createMissingMetrics(ctx, anchor, checkSource)
 	if e != nil {
-		return e
+		return snapshot, e
 	}
-	return migrate(metrics.db, metricsV1)
+	// Metrics was configured and verified in staging. Only the already
+	// established main connection needs its ordinary WAL setup here.
+	if e = configureStorage(main.db, metrics.db, openServing, true); e != nil {
+		return snapshot, e
+	}
+	if e = checkSource(); e != nil {
+		return snapshot, e
+	}
+	return snapshot, snapshot.finalize()
+}
+
+func metricsRestoreError(dir string, publication ownedSnapshot, e error) error {
+	if publication.identity != nil {
+		return fmt.Errorf("metrics restore failed; inspect recovery location %q: %w", filepath.Join(dir, filepath.Base(publication.receipt())), e)
+	}
+	return e
 }
 
 func verifyEstablishedRestoreKey(ctx context.Context, db *sql.DB, key KeyCheck) error {
@@ -298,30 +322,6 @@ func verifyEstablishedRestoreKey(ctx context.Context, db *sql.DB, key KeyCheck) 
 		return ErrWrongKey
 	}
 	return nil
-}
-
-// A fresh metrics file may be created only at an empty SQLite file family.
-// O_EXCL retains the no-replace property even after the companion preflight.
-func createMissingMetrics(anchor string) (*sql.DB, error) {
-	path := filepath.Join(anchor, "metrics.db")
-	if e := absentSnapshotFamily(path); e != nil {
-		return nil, e
-	}
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600) // #nosec G304 -- Fixed filename beneath the private directory's held descriptor.
-	if e != nil {
-		return nil, e
-	}
-	info, statErr := f.Stat()
-	if e = errors.Join(statErr, f.Close()); e != nil {
-		return nil, e // servox-cov:uncovered: The newly created empty private file descriptor is local to this function; only an OS stat or close failure can occur before any SQLite connection is opened.
-	}
-	return connectOwnedMetrics(path, info)
-}
-func connectOwnedMetrics(path string, info os.FileInfo) (*sql.DB, error) {
-	if e := ownedSnapshotPath(path, info); e != nil {
-		return nil, e
-	}
-	return connectFile(path)
 }
 
 func initializeStorage(ctx context.Context, anchor string, main, metrics *storageFile, intent openIntent, key KeyCheck) error {
@@ -366,14 +366,14 @@ func initializeStorage(ctx context.Context, anchor string, main, metrics *storag
 	return nil
 }
 
-func configureStorage(main, metrics *sql.DB, intent openIntent) error {
+func configureStorage(main, metrics *sql.DB, intent openIntent, metricsReady bool) error {
 	if intent == openExisting {
 		return nil
 	}
 	if e := enableWAL(main); e != nil {
 		return e
 	}
-	if intent != openRekey {
+	if intent != openRekey && !metricsReady {
 		return enableWAL(metrics)
 	}
 	return nil
