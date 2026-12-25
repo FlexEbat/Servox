@@ -3,6 +3,7 @@
   import AppShell from "../lib/ui/AppShell.svelte";
   import Catalog from "./inventory/Catalog.svelte";
   import NewCard from "./inventory/NewCard.svelte";
+  import { wizardPath, wizardResume } from "./inventory/wizard-state";
   import InventoryDetail from "./inventory/Detail.svelte";
   import { routeID } from "./inventory/model";
   import Audit from "./audit/Audit.svelte";
@@ -120,7 +121,11 @@
           screen = "login";
           return;
         }
-        location.replace("/login?next=" + encodeURIComponent(path));
+        const returnPath =
+          path === "/servers/new"
+            ? wizardPath(wizardResume(location.search))
+            : path;
+        location.replace("/login?next=" + encodeURIComponent(returnPath));
         return;
       }
       screen = "authProblem";
@@ -228,7 +233,7 @@
 {:else if screen==='profile'&&me}<Profile {me} reload={current} enroll={()=>{enrollment=undefined;screen='enroll'}} {logout}/>
 {:else if screen==='users'&&me}<Users {me}/>
 {:else if screen==='inventory'&&me}<Catalog {me}/>
-{:else if screen==='inventoryNew'&&me}<NewCard/>
+{:else if screen==='inventoryNew'&&me}<NewCard {me}/>
 {:else if screen==='inventoryCard'&&me}<InventoryDetail {me} id={routeID(path)}/>
 {:else if screen==='audit'&&me}<Audit {me}/>
 {:else if screen==='tokens'&&me}<Tokens {me}/>
