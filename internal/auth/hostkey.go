@@ -20,13 +20,17 @@ type hostKeyInspector interface {
 
 // ConfigureHostKeys is called only during construction, before requests start.
 // The environment supplies a strict allowlist, never HTTP input.
-func (s *Service) ConfigureHostKeys(targets []netip.AddrPort) {
-	s.hostKeys = sshx.NewInspector(targets)
+func (s *Service) ConfigureHostKeys(targets []netip.AddrPort, facts ...netip.AddrPort) {
+	s.hostKeys = sshx.NewInspector(targets, facts...)
 }
 func (s *Service) inspectionTarget(t *store.AuthTx, id int64, revision string, expected *inspectionEndpoint) (inspectionEndpoint, bool, error) {
+	target, _, known, e := s.inspectionTargetRecord(t, id, revision, expected)
+	return target, known, e
+}
+func (s *Service) inspectionTargetRecord(t *store.AuthTx, id int64, revision string, expected *inspectionEndpoint) (inspectionEndpoint, store.HostKeyTarget, bool, error) {
 	record, e := t.InventoryHostKeyTarget(id)
 	if e != nil {
-		return inspectionEndpoint{}, errors.Is(e, store.ErrInventoryConflict), e
+		return inspectionEndpoint{}, record, errors.Is(e, store.ErrInventoryConflict), e
 	}
 	address, ok := validate.ExactHostKeyTarget(record.Host, record.Port)
 	target := inspectionEndpoint{Address: address}
@@ -35,24 +39,24 @@ func (s *Service) inspectionTarget(t *store.AuthTx, id int64, revision string, e
 		target.Name = record.Host
 	}
 	if record.Revision != revision || expected != nil && target != *expected {
-		return inspectionEndpoint{}, true, deny(409, "conflict_state")
+		return inspectionEndpoint{}, record, true, deny(409, "conflict_state")
 	}
 	if !ok || !s.hostKeys.Allowed(target.Address) {
-		return inspectionEndpoint{}, true, deny(403, "outbound_denied")
+		return inspectionEndpoint{}, record, true, deny(403, "outbound_denied")
 	}
 	raw, e := t.Setting("ssh.deny_cidrs")
 	if e != nil {
-		return inspectionEndpoint{}, true, e
+		return inspectionEndpoint{}, record, true, e
 	}
 	var denies []string
 	if json.Unmarshal([]byte(raw), &denies) != nil || denies == nil {
-		return inspectionEndpoint{}, true, deny(403, "outbound_denied")
+		return inspectionEndpoint{}, record, true, deny(403, "outbound_denied")
 	}
 	list, ok := canonicalCIDRs(denies)
 	if !ok || len(list) > 0 && permittedIP(list, target.Address.Addr().String()) {
-		return inspectionEndpoint{}, true, deny(403, "outbound_denied")
+		return inspectionEndpoint{}, record, true, deny(403, "outbound_denied")
 	}
-	return target, true, nil
+	return target, record, true, nil
 }
 func inspectionFailure(e error) error {
 	switch {

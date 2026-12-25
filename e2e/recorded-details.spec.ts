@@ -44,6 +44,14 @@ const facts = {
   kernel: "6.1.0-21-amd64",
   arch: "x86_64",
 };
+const factsAt = "2026-02-01T10:00:00.123456789Z";
+const newFacts = {
+  os_id: "ubuntu",
+  os_version: "24.04",
+  kernel: "6.8.0-41-generic",
+  arch: "aarch64",
+};
+const newFactsAt = "2026-05-01T12:30:00.987654321Z";
 const emptyPin = { fingerprint: "", key_type: "", pinned_at: "" };
 const olderPin = {
   fingerprint: "SHA256:" + "B".repeat(42) + "A",
@@ -58,6 +66,8 @@ async function stub(
     source?: "local" | "oidc";
     fresh?: boolean;
     facts?: unknown;
+    factsAt?: unknown;
+    factsAvailable?: unknown;
     archive?: boolean;
     authFailure?: boolean;
     hostKey?: unknown;
@@ -81,6 +91,11 @@ async function stub(
     steps: 0,
     fresh: !!opts.fresh,
     authFails: !!opts.authFailure,
+    recordedFacts: opts.facts as unknown,
+    recordedFactsAt: opts.factsAt as unknown,
+    factsAvailable: opts.factsAvailable as unknown,
+    factRequests: [] as { body: unknown; noBearer: boolean }[],
+    factsReply: null as KeyReply | null,
     hostKey: (opts.hostKey ?? emptyPin) as unknown,
     serviceKey: (opts.serviceKey ?? absentService) as unknown,
     serviceReads: 0,
@@ -183,7 +198,15 @@ async function stub(
             ? { jump_topology: opts.topology }
             : {}),
           endpoint_revision: opts.archive ? "" : state.endpointRevision,
-          ...(opts.facts !== undefined ? { recorded_facts: opts.facts } : {}),
+          ...(state.recordedFacts !== undefined
+            ? { recorded_facts: state.recordedFacts }
+            : {}),
+          ...(state.recordedFactsAt !== undefined
+            ? { recorded_facts_at: state.recordedFactsAt }
+            : {}),
+          ...(state.factsAvailable !== undefined
+            ? { facts_available: state.factsAvailable }
+            : {}),
           last_error: "PRIVATE-DIAGNOSTIC",
         },
       });
@@ -191,6 +214,19 @@ async function stub(
     if (path === "/servers/41/maintenance" && m === "PUT") {
       base.maintenance_until = req.postDataJSON().until;
       return r.fulfill({ json: { ...base, id: "41" } });
+    }
+    if (path === "/servers/41/facts/inspect" && m === "POST") {
+      state.factRequests.push({
+        body: req.postDataJSON(),
+        noBearer: !req.headers().authorization,
+      });
+      if (state.factsReply) return state.factsReply(r);
+      state.recordedFacts = newFacts;
+      state.recordedFactsAt = newFactsAt;
+      state.endpointRevision = nextRevision;
+      return r.fulfill({
+        json: { recorded_facts: newFacts, recorded_facts_at: newFactsAt },
+      });
     }
     if (path === "/servers/41/verify-access" && m === "POST") {
       state.verifications.push({
@@ -1846,3 +1882,297 @@ for (const code of ["conflict_state", "host_key_mismatch"] as const) {
     },
   );
 }
+
+const factsTab = (page: Page) => tab(page, "Записанные сведения");
+const factsBegin = (page: Page) =>
+  page.getByRole("button", { name: "Получить сведения", exact: true });
+const factsSubmit = (page: Page) =>
+  page.getByRole("button", { name: "Получить сведения один раз", exact: true });
+
+test("An explicitly allowed HTTPS facts check requires fresh identity and displays only the reloaded saved OS facts", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    hostKey: olderPin,
+    facts,
+    factsAt,
+    factsAvailable: true,
+  });
+  await page.goto(f.root + "/servers/41");
+  await factsTab(page).click();
+  const pane = page.getByRole("tabpanel", {
+    name: "Записанные сведения",
+    exact: true,
+  });
+  await expect(pane.locator('time[datetime="' + factsAt + '"]')).toBeVisible();
+  await expect(pane.getByText("debian", { exact: true })).toBeVisible();
+  expect(f.state.factRequests).toEqual([]);
+  await factsBegin(page).click();
+  await expect(pane.getByLabel("Пароль узла", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Пароль", { exact: true }).fill("synthetic-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(factsBegin(page)).toBeFocused();
+  expect(f.state.factRequests).toEqual([]);
+  await factsBegin(page).click();
+  const user = pane.getByLabel("Имя пользователя узла", { exact: true }),
+    pass = pane.getByLabel("Пароль узла", { exact: true });
+  await expect(pass).toHaveAttribute("type", "password");
+  await expect(pass).toHaveValue("");
+  await page.setViewportSize({ width: 320, height: 780 });
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await user.fill("sample");
+  const secret = "  synthetic-only-facts  ";
+  await pass.fill(secret);
+  let release!: () => void;
+  const wait = new Promise<void>((ok) => (release = ok));
+  f.state.factsReply = async (r) => {
+    await wait;
+    f.state.recordedFacts = newFacts;
+    f.state.recordedFactsAt = newFactsAt;
+    f.state.endpointRevision = nextRevision;
+    await r.fulfill({
+      json: { recorded_facts: newFacts, recorded_facts_at: newFactsAt },
+    });
+  };
+  await factsSubmit(page).click();
+  try {
+    await expect.poll(() => f.state.factRequests.length).toBe(1);
+    await expect(pass).toHaveCount(0);
+    expect(f.state.factRequests).toEqual([
+      {
+        body: {
+          endpoint_revision: firstRevision,
+          username: "sample",
+          method: "password",
+          password: secret,
+        },
+        noBearer: true,
+      },
+    ]);
+    await expect(pane.getByText("debian", { exact: true })).toBeVisible();
+    expect(f.state.details).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(pane.getByText("ubuntu", { exact: true })).toBeVisible();
+  await expect(
+    pane.locator('time[datetime="' + newFactsAt + '"]'),
+  ).toBeVisible();
+  await expect(
+    pane.getByText("Сохранённые сведения обновлены.", { exact: true }),
+  ).toBeVisible();
+  await expect(pane.getByText("debian", { exact: true })).toHaveCount(0);
+  expect(f.state.details).toBe(2);
+  expect(f.state.factRequests).toHaveLength(1);
+  expect(f.state.verifications).toEqual([]);
+  expect(f.state.calls).toEqual([]);
+  expect(
+    await page.evaluate(
+      (text) =>
+        !location.href.includes(text) &&
+        ![sessionStorage, localStorage].some((s) =>
+          Object.values(s).some((v) => String(v).includes(text)),
+        ),
+      secret,
+    ),
+  ).toBe(true);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("Historical facts remain read-only when the inspection capability, role, HTTPS or pin is absent", async ({
+  page,
+}) => {
+  for (const opts of [
+    {
+      role: "viewer" as const,
+      secure: true,
+      hostKey: olderPin,
+      factsAvailable: true,
+    },
+    {
+      role: "operator" as const,
+      secure: true,
+      hostKey: olderPin,
+      factsAvailable: true,
+    },
+    { archive: true, secure: true, hostKey: olderPin, factsAvailable: true },
+    { secure: true, hostKey: emptyPin, factsAvailable: true },
+    { secure: true, hostKey: olderPin, factsAvailable: false },
+    { secure: true, hostKey: olderPin, factsAvailable: "true" },
+    {
+      secure: true,
+      hostKey: olderPin,
+      factsAvailable: true,
+      recordedStatus: "host_key_mismatch",
+    },
+    { hostKey: olderPin, factsAvailable: true },
+  ]) {
+    const f = await stub(page, {
+      ...opts,
+      facts,
+      factsAt: "archive" in opts && opts.archive ? "" : factsAt,
+      fresh: true,
+    });
+    await page.goto(f.root + "/servers/41");
+    await factsTab(page).click();
+    await expect(page.getByText("debian", { exact: true })).toBeVisible();
+    await expect(factsBegin(page)).toHaveCount(0);
+    expect(f.state.factRequests).toEqual([]);
+    expect(f.state.foreign).toBe(0);
+    await page.unrouteAll();
+  }
+});
+
+test("A fixed facts-check failure clears a selected local key file and does not imply updated historical data", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    facts,
+    factsAt,
+    factsAvailable: true,
+  });
+  await page.goto(f.root + "/servers/41");
+  await factsTab(page).click();
+  await factsBegin(page).click();
+  await page
+    .getByLabel("Имя пользователя узла", { exact: true })
+    .fill("sample");
+  await page.getByLabel("Способ проверки", { exact: true }).selectOption("key");
+  const file = page.getByLabel("Файл приватного ключа", { exact: true }),
+    phrase = page.getByLabel("Фраза ключа", { exact: true });
+  const raw = "synthetic-facts-key\n";
+  await file.setInputFiles({
+    name: "synthetic.pem",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(raw),
+  });
+  await phrase.fill("  sample phrase  ");
+  f.state.factsReply = (r) => f.fail(r, 502, "facts_check_failed");
+  await factsSubmit(page).click();
+  await expect(
+    page.getByText("Не удалось получить сведения о системе", { exact: true }),
+  ).toBeVisible();
+  await expect(file).toHaveCount(0);
+  await expect(page.getByText("debian", { exact: true })).toBeVisible();
+  await expect(page.locator('time[datetime="' + factsAt + '"]')).toBeVisible();
+  await expect(
+    page.getByText("Сохранённые сведения обновлены.", { exact: true }),
+  ).toHaveCount(0);
+  expect(f.state.factRequests).toEqual([
+    {
+      body: {
+        endpoint_revision: firstRevision,
+        username: "sample",
+        method: "key",
+        private_key: raw,
+        passphrase: "  sample phrase  ",
+      },
+      noBearer: true,
+    },
+  ]);
+  expect(f.state.details).toBe(1);
+  await factsBegin(page).click();
+  await page.getByLabel("Способ проверки", { exact: true }).selectOption("key");
+  await expect(file).toHaveValue("");
+  await expect(phrase).toHaveValue("");
+  await tab(page, "Обзор").click();
+  await factsTab(page).click();
+  await expect(file).toHaveCount(0);
+  expect(f.state.factRequests).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+});
+
+test("Malformed or stale facts completion requires a local refresh and never trusts a bare POST result", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    facts,
+    factsAt,
+    factsAvailable: true,
+  });
+  await page.goto(f.root + "/servers/41");
+  await factsTab(page).click();
+  async function submitDemo() {
+    await factsBegin(page).click();
+    await page
+      .getByLabel("Имя пользователя узла", { exact: true })
+      .fill("sample");
+    await page
+      .getByLabel("Пароль узла", { exact: true })
+      .fill("synthetic-only-facts");
+    await factsSubmit(page).click();
+  }
+  // Even a well-formed response cannot replace saved data without the new matching detail revision.
+  f.state.factsReply = (r) =>
+    r.fulfill({
+      json: { recorded_facts: newFacts, recorded_facts_at: newFactsAt },
+    });
+  await submitDemo();
+  await expect(
+    page.getByText(
+      "Не удалось подтвердить обновление сведений. Обновите карточку.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Сохранённые сведения обновлены.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByText("ubuntu", { exact: true })).toHaveCount(0);
+  await expect(factsBegin(page)).toHaveCount(0);
+  expect(f.state.details).toBe(2);
+  expect(f.state.factRequests).toHaveLength(1);
+  await page
+    .getByRole("button", { name: "Обновить карточку", exact: true })
+    .click();
+  await expect(factsBegin(page)).toBeVisible();
+  expect(f.state.factRequests).toHaveLength(1);
+  f.state.factsReply = (r) =>
+    r.fulfill({
+      json: {
+        recorded_facts: { ...newFacts, raw: "PRIVATE-DIAGNOSTIC" },
+        recorded_facts_at: newFactsAt,
+      },
+    });
+  await submitDemo();
+  await expect(
+    page.getByText(
+      "Не удалось подтвердить обновление сведений. Обновите карточку.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+  ).toHaveCount(0);
+  await expect(factsBegin(page)).toHaveCount(0);
+  expect(f.state.factRequests).toHaveLength(2);
+  await page
+    .getByRole("button", { name: "Обновить карточку", exact: true })
+    .click();
+  await factsTab(page).click();
+  await expect(factsBegin(page)).toBeVisible();
+  f.state.factsReply = (r) => f.fail(r, 409, "host_key_mismatch");
+  await submitDemo();
+  await expect(page.getByRole("alert")).toContainText("Ключ");
+  await expect(factsBegin(page)).toHaveCount(0);
+  expect(f.state.factRequests).toHaveLength(3);
+  expect(f.state.foreign).toBe(0);
+});

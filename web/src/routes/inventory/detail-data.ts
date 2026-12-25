@@ -65,7 +65,19 @@ export function endpointRevision(value: unknown): string {
 }
 // Do not retain unknown top-level properties on the card, including a raw diagnostic
 // or credentials if a mismatched server were ever to return them.
-export function detailCard(v: Server, previous?: RecordedFacts): Server {
+export function detailCard(
+  v: Server,
+  previous?: RecordedFacts,
+  previousAt?: string,
+): Server {
+  const local = v.inventory_only === true,
+    revision = local ? endpointRevision(v.endpoint_revision) : "",
+    pin = local ? storedHostKey(v.host_key) : undefined;
+  const omitted =
+    v.recorded_facts === undefined && v.recorded_facts_at === undefined;
+  const rawFacts = omitted ? previous : v.recorded_facts,
+    rawAt = omitted ? previousAt : v.recorded_facts_at;
+  const facts = projectFacts(rawFacts, !local && rawAt ? null : rawAt);
   return {
     id: v.id,
     name: v.name,
@@ -79,23 +91,27 @@ export function detailCard(v: Server, previous?: RecordedFacts): Server {
     maintenance_until: v.maintenance_until,
     inventory_only: v.inventory_only === true,
     // A detail refresh is authoritative. Never reuse a previous revision on a narrow mutation response.
-    endpoint_revision:
-      v.inventory_only === true ? endpointRevision(v.endpoint_revision) : "",
-    ...(v.inventory_only === true && storedHostKey(v.host_key)
-      ? { host_key: storedHostKey(v.host_key) }
-      : {}),
+    endpoint_revision: revision,
+    ...(pin ? { host_key: pin } : {}),
     ...(recordedTopology(v.jump_topology)
       ? { jump_topology: recordedTopology(v.jump_topology) }
       : {}),
-    ...(v.inventory_only === true &&
-    endpointRevision(v.endpoint_revision) &&
-    storedHostKey(v.host_key)?.fingerprint &&
+    ...(local &&
+    revision &&
+    pin?.fingerprint &&
     recordedAccessCheck(v.last_access_check)
       ? { last_access_check: recordedAccessCheck(v.last_access_check) }
       : {}),
-    recorded_facts: recordedFacts(
-      v.recorded_facts === undefined ? previous : v.recorded_facts,
-    ),
+    recorded_facts: facts.value,
+    ...(facts.at ? { recorded_facts_at: facts.at } : {}),
+    ...(local &&
+    revision &&
+    pin?.fingerprint &&
+    facts.valid &&
+    (v.status === "unknown" || v.status === "offline") &&
+    v.facts_available === true
+      ? { facts_available: true }
+      : {}),
   };
 }
 export function recordedInstant(v: unknown): string {
@@ -108,6 +124,76 @@ export function recordedInstant(v: unknown): string {
     Number.isFinite(Date.parse(v))
     ? v
     : "";
+}
+// Timed OS observations use UTC, real calendar values and an opaque nanosecond suffix.
+export function recordedFactsTime(raw: unknown): string {
+  const value = recordedInstant(raw);
+  if (!value || !value.endsWith("Z") || value.startsWith("0000")) return "";
+  return new Date(value).toISOString().slice(0, 19) === value.slice(0, 19)
+    ? value
+    : "";
+}
+export type FactsObservation = {
+  recorded_facts: RecordedFacts;
+  recorded_facts_at: string;
+};
+export function factsObservation(raw: unknown): FactsObservation | null {
+  const x = object(raw),
+    detail = object(x.recorded_facts),
+    value = recordedFacts(x.recorded_facts),
+    at = recordedFactsTime(x.recorded_facts_at);
+  if (
+    Object.keys(x).length !== 2 ||
+    !Object.hasOwn(x, "recorded_facts") ||
+    !Object.hasOwn(x, "recorded_facts_at") ||
+    Object.keys(detail).length !== factLabels.length ||
+    !factLabels.every(
+      ([field]) => Object.hasOwn(detail, field) && !!value[field],
+    ) ||
+    !at
+  )
+    return null;
+  return { recorded_facts: value, recorded_facts_at: at };
+}
+function projectFacts(
+  raw: unknown,
+  at: unknown,
+): { value: RecordedFacts; at: string; valid: boolean } {
+  // Existing imported facts without a timestamp remain historical, including partial values.
+  if (at === undefined || at === "")
+    return { value: recordedFacts(raw), at: "", valid: true };
+  const verified = factsObservation({
+    recorded_facts: raw,
+    recorded_facts_at: at,
+  });
+  return verified
+    ? {
+        value: verified.recorded_facts,
+        at: verified.recorded_facts_at,
+        valid: true,
+      }
+    : { value: recordedFacts(undefined), at: "", valid: false };
+}
+export function matchesFactsObservation(
+  card: Server,
+  expected: FactsObservation,
+  priorRevision: string,
+): boolean {
+  const revision = endpointRevision(card.endpoint_revision),
+    actual = factsObservation({
+      recorded_facts: card.recorded_facts,
+      recorded_facts_at: card.recorded_facts_at,
+    });
+  return (
+    !!revision &&
+    revision !== priorRevision &&
+    !!actual &&
+    actual.recorded_facts_at === expected.recorded_facts_at &&
+    factLabels.every(
+      ([field]) =>
+        actual.recorded_facts[field] === expected.recorded_facts[field],
+    )
+  );
 }
 export interface RecordedAccessCheck {
   state: "verified" | "unconfirmed";

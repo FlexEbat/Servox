@@ -139,19 +139,31 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
     // A real panel with the default-empty inspection allowlist must not probe
     // this DNS card even after a fresh administrator step-up.
     await page.reload();
-    let inspections = 0;
+    let inspections = 0,
+      factsInspections = 0;
     page.on("request", (request) => {
       if (
         request.url() === api + "servers/hostkey-scan" &&
         request.method() === "POST"
       )
         inspections++;
+      if (
+        request.method() === "POST" &&
+        request.url().endsWith("/facts/inspect")
+      )
+        factsInspections++;
     });
     await page.getByRole("tab", { name: "Записанные сведения" }).click();
     const recorded = await browser.get(api + "servers/" + id);
     expect(recorded.status()).toBe(200);
     const shown = await recorded.json();
     expect(shown.endpoint_revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(shown.facts_available).toBe(false);
+    expect(shown.recorded_facts_at).toBe("");
+    await expect(
+      page.getByRole("button", { name: "Получить сведения", exact: true }),
+    ).toHaveCount(0);
+    expect(factsInspections).toBe(0);
     // An unpinned card cannot be used to prepare a local service-key draft,
     // even for the freshly elevated owner; never show an actionable tab.
     expect(
@@ -450,6 +462,7 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
       expect(row.status).toBe("unknown");
     }
     expect(inspections).toBe(3);
+    expect(factsInspections).toBe(0);
     expect(foreign).toBe(0);
   } finally {
     await srv.stop();

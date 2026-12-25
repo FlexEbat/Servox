@@ -52,6 +52,11 @@ func (t *AuthTx) observeLocalState(id int64, row HostKeyTarget, event localObser
 	if before == after {
 		return false, nil
 	}
+	if event == identityMismatch {
+		if e := t.exec("DELETE FROM meta WHERE key=?", factsMarker(id)); e != nil {
+			return false, e
+		}
+	}
 	e := t.exec("UPDATE server SET status=?,last_error=? WHERE id=?", after.status, after.failure, id)
 	return e == nil && before.status != "host_key_mismatch" && after.status == "host_key_mismatch", e
 }

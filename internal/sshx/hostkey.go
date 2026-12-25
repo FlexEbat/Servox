@@ -28,20 +28,29 @@ type HostKey struct {
 }
 
 // Inspector has an immutable exact endpoint allowlist, no DNS lookup, and no
-// credentials or SSH session methods. Only one owner-requested proof at a time.
+// retained credentials or general-purpose session API. One owner-requested operation at a time.
 type Inspector struct {
 	targets        map[netip.AddrPort]bool
+	factsTargets   map[netip.AddrPort]bool
 	mu             sync.Mutex
 	next           time.Time
 	accessFailures map[netip.AddrPort]accessWindow
 }
 
-func NewInspector(targets []netip.AddrPort) *Inspector {
-	i := &Inspector{targets: make(map[netip.AddrPort]bool, len(targets))}
+func NewInspector(targets []netip.AddrPort, facts ...netip.AddrPort) *Inspector {
+	i := &Inspector{targets: make(map[netip.AddrPort]bool, len(targets)), factsTargets: make(map[netip.AddrPort]bool, len(facts))}
 	for _, target := range targets {
 		i.targets[target] = true
 	}
+	for _, target := range facts {
+		if i.Allowed(target) {
+			i.factsTargets[target] = true
+		}
+	}
 	return i
+}
+func (i *Inspector) FactsAllowed(target netip.AddrPort) bool {
+	return i.Allowed(target) && i.factsTargets[target]
 }
 func (i *Inspector) Allowed(target netip.AddrPort) bool {
 	_, ok := validate.ExactHostKeyTarget(target.Addr().String(), int(target.Port()))

@@ -7,6 +7,7 @@ import {
   keyRequest,
   proofAccepted,
   accessFault,
+  factsFault,
 } from "./access-data";
 it("validates the username and exact UTF-8 byte limit without trimming a secret", () => {
   for (const x of ["a", "_", "test-01", "a".repeat(32)])
@@ -117,4 +118,25 @@ it("only accepts explicit verified true and fixed known fault categories", () =>
     ),
   ).toBe("accessFailed");
   expect(accessFault(Error("PRIVATE"))).toBe("accessFailed");
+});
+
+it("separates known facts-check failures from uncertain outcomes without raw peer details", () => {
+  const fault = (status: number, code: string) =>
+    new APIError(status, {
+      error: { code, field: "PRIVATE" },
+      request_id: "PRIVATE",
+    });
+  expect(factsFault(fault(502, "facts_check_failed"))).toBe(
+    "error.facts_check_failed",
+  );
+  expect(factsFault(fault(502, "auth_failed"))).toBe("error.auth_failed");
+  expect(factsFault(fault(502, "hostkey_check_failed"))).toBe(
+    "error.hostkey_check_failed",
+  );
+  expect(factsFault(fault(409, "conflict_state"))).toBe("keyStale");
+  expect(factsFault(fault(403, "step_up_required"))).toBe("keyStep");
+  expect(factsFault(fault(500, "facts_check_failed"))).toBe(
+    "factsRefreshUnconfirmed",
+  );
+  expect(factsFault(Error("PRIVATE"))).toBe("factsRefreshUnconfirmed");
 });

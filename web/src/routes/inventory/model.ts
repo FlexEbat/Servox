@@ -55,6 +55,8 @@ export interface Server extends CardValues {
   maintenance_until: string | null;
   inventory_only: boolean;
   recorded_facts?: RecordedFacts;
+  recorded_facts_at?: string;
+  facts_available?: boolean;
   endpoint_revision?: string;
   host_key?: StoredHostKey;
   jump_topology?: RecordedTopology;

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"servox/internal/validate"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,7 +20,7 @@ type Config struct {
 	DataDir, Listen, BaseURL, TLSCert, TLSKey              string
 	BehindProxy, AllowInsecureHTTP                         bool
 	TrustedProxies                                         []netip.Prefix
-	HostKeyTargets                                         []netip.AddrPort
+	HostKeyTargets, HostFactsTargets                       []netip.AddrPort
 	HostKeyNames                                           map[string]netip.AddrPort
 	MaxBodyBytes                                           int64
 	JobsMaxParallel                                        int
@@ -113,6 +114,20 @@ func Load(get func(string) string) (Config, error) {
 			}
 			seen[valid] = true
 			c.HostKeyTargets = append(c.HostKeyTargets, valid)
+		}
+	}
+	if v := get("SERVOX_FACTS_TARGETS"); v != "" {
+		entries := strings.Split(v, ",")
+		if len(entries) > 16 {
+			return fail("SERVOX_FACTS_TARGETS", "at most 16 exact already allowed endpoints")
+		}
+		for _, raw := range entries {
+			entry := strings.TrimSpace(raw)
+			ap, e := netip.ParseAddrPort(entry)
+			if e != nil || ap.String() != entry || !slices.Contains(c.HostKeyTargets, ap) || slices.Contains(c.HostFactsTargets, ap) {
+				return fail("SERVOX_FACTS_TARGETS", "expected unique subset of SERVOX_HOSTKEY_TARGETS")
+			}
+			c.HostFactsTargets = append(c.HostFactsTargets, ap)
 		}
 	}
 	if v := get("SERVOX_HOSTKEY_NAMES"); v != "" {

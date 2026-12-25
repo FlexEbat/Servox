@@ -15,7 +15,13 @@
   import type { ServiceAction } from "./service-key-data";
   import RecordedTopology from "./RecordedTopology.svelte";
   import type { TextKey } from "../../i18n/ru";
-  import { detailCard, endpointRevision } from "./detail-data";
+  import {
+    detailCard,
+    endpointRevision,
+    recordedFacts,
+    matchesFactsObservation,
+    type FactsObservation,
+  } from "./detail-data";
 
   import { api, APIError } from "../../lib/api";
   import { tr, displayTime, type Phase, type PageData } from "../identity/model";
@@ -48,6 +54,8 @@
   let accessIssue = $state<TextKey | null>(null);
   let serviceNotice = $state<TextKey | null>(null);
   let statusRefreshFailed = $state(false);
+  let factsNotice = $state(false),
+    factsIssue = $state(false);
   let activeTab = $state("overview"),
     maintenancePending = $state(false);
   let gen = 0,
@@ -69,6 +77,12 @@
       window.isSecureContext &&
       !!item?.host_key?.fingerprint &&
       !!endpointRevision(item?.endpoint_revision),
+  );
+  let mayFacts = $derived(
+    mayVerify &&
+      item?.facts_available === true &&
+      item.status !== "host_key_mismatch" &&
+      !factsIssue,
   );
   let mayService = $derived(
     mayInspect &&
@@ -103,14 +117,17 @@
     failure = "";
     activeTab = next;
     if (next !== "service") serviceNotice = null;
+    if (next !== "facts") factsNotice = false;
   }
   function snapshot(v: Server) {
-    if (v.id === id) item = detailCard(v, item?.recorded_facts);
+    if (v.id === id)
+      item = detailCard(v, item?.recorded_facts, item?.recorded_facts_at);
   }
   async function load() {
     const rev = ++gen;
     phase = "loading";
     statusRefreshFailed = false;
+    factsNotice = false;
     try {
       const v = await api<Server>("/servers/" + id);
       if (rev !== gen) return;
@@ -118,6 +135,7 @@
       item = detailCard(v);
       staleReason = "keyStale";
       accessIssue = null;
+      factsIssue = false;
       phase = "ready";
     } catch (e) {
       if (rev === gen) {
@@ -167,6 +185,26 @@
         statusRefreshFailed = true;
     }
   }
+  async function refreshFacts(
+    serverID: string,
+    shown: string,
+    result: FactsObservation,
+  ) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown
+    )
+      return;
+    activeTab = "facts";
+    const expectedGen = gen + 1;
+    await load();
+    if (gen !== expectedGen) return;
+    if (phase === "ready" && item) {
+      if (matchesFactsObservation(item, result, shown)) factsNotice = true;
+      else factsIssue = true;
+    } else if (phase === "failed") problem = tr("factsRefreshUnconfirmed");
+    await focusCard();
+  }
   function invalidateEndpoint(
     serverID: string,
     shown: string,
@@ -182,6 +220,9 @@
       endpoint_revision: "",
       host_key: undefined,
       last_access_check: undefined,
+      recorded_facts: recordedFacts(undefined),
+      recorded_facts_at: undefined,
+      facts_available: undefined,
     };
     staleReason = reason;
     void focusCard();
@@ -195,6 +236,16 @@
     accessIssue = reason;
     activeTab = "overview";
     invalidateEndpoint(serverID, shown);
+  }
+  function invalidateFacts(serverID: string, shown: string, reason: TextKey) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown
+    )
+      return;
+    factsNotice = false;
+    factsIssue = false;
+    invalidateAccess(serverID, shown, reason);
   }
   async function serviceChanged(action: ServiceAction) {
     activeTab = "service";
@@ -327,7 +378,9 @@
           <CardEditor open={edit} item={card} {groups} oncancel={()=>edit=false} onsave={edited}/>
           {#if !step}<ConfirmDialog open={remove} title={tr('invForget')} description={tr('invForgetHelp')} phrase={card.name} inputLabel={tr('invForgetPhrase')} confirmLabel={tr('invForget')} cancelLabel={tr('cancel')} {busy} failure={failure} oncancel={()=>remove=false} onconfirm={()=>void forget()}/>{/if}
         {/if}</div>
-      {:else if section==='facts'}<div class="identity-stack"><RecordedFacts value={card.recorded_facts}/><RecordedTopology value={card.jump_topology}/></div>
+      {:else if section==='facts'}<div class="identity-stack">{#if factsNotice}<p role="status">{tr('factsUpdated')}</p>{/if}{#if factsIssue}<p role="alert">{tr('factsRefreshUnconfirmed')}</p><button type="button" class="secondary" onclick={()=>void refreshCard()}>{tr('keyRefreshCard')}</button>{/if}<RecordedFacts value={card.recorded_facts} at={card.recorded_facts_at} locale={me.user.locale} zone={me.user.timezone}/>
+      {#if mayFacts}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<VerifyAccess purpose="facts" item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateFacts} observed={refreshObservation} factsObserved={refreshFacts} begun={()=>factsNotice=false}/>{/key}
+      {:else if card.facts_available===true&&mayInspect&&(location.protocol!=='https:'||!window.isSecureContext)}<p>{tr('factsTLS')}</p>{/if}<RecordedTopology value={card.jump_topology}/></div>
       {:else if section==='maintenance'}<div class="identity-stack"><RecordedDeadline until={card.maintenance_until} locale={me.user.locale} zone={me.user.timezone} readOnly={!operator}/>
           {#if operator}<Maintenance item={card} changed={snapshot} onbusy={v=>maintenancePending=v}/>{/if}</div>
       {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard} {staleReason}/>{/key}

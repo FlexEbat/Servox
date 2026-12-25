@@ -72,8 +72,8 @@ criteria-stage:
 # Catalog verification does not advance the complete-stage boundary.
 .PHONY: inventory-check
 inventory-check: web-build
-	@set -eu; tests=$$($(GO) test -list '^(TestS4_(1|11)[A-Z]|TestHostKey|TestVerifiedAccess|TestInventoryServiceKey|TestInventoryBulkMaintenance)' ./internal/httpapi); \
-	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow TestHostKeyHTTPDefaultDenyAndRoleChecks TestHostKeyHTTPAllowedFixtureDoesNotExposePeerOrChangeCard TestHostKeyTrustAndVerifyHTTPDefaultDeny TestVerifiedAccessRequiresActualTLSAndBoundedBody TestInventoryServiceKeyHTTPRoleTLSAndProjection TestInventoryBulkMaintenanceHTTPAtomicRolesAndRevision TestInventoryBulkMaintenanceBodyBound; do \
+	@set -eu; tests=$$($(GO) test -list '^(TestS4_(1|11)[A-Z]|TestHostKey|TestVerifiedAccess|TestInventoryServiceKey|TestInventoryBulkMaintenance|TestRecordedFacts)' ./internal/httpapi); \
+	for test in TestS4_1CatalogHTTPRolesAuditAndLiteralSearch TestS4_11MaintenanceHTTPRoleAndWindow TestHostKeyHTTPDefaultDenyAndRoleChecks TestHostKeyHTTPAllowedFixtureDoesNotExposePeerOrChangeCard TestHostKeyTrustAndVerifyHTTPDefaultDeny TestVerifiedAccessRequiresActualTLSAndBoundedBody TestInventoryServiceKeyHTTPRoleTLSAndProjection TestInventoryBulkMaintenanceHTTPAtomicRolesAndRevision TestInventoryBulkMaintenanceBodyBound TestRecordedFactsHTTPDefaultDenyAndIngress; do \
 	  printf '%s\n' "$$tests" | grep -Fxq "$$test" || { echo "Missing inventory check: $$test" >&2; exit 1; }; \
 	done
 	@set -eu; tests=$$($(GO) test -list '^(TestS4_2SignedHostKeyList|TestHostKeyInspectionStopsBeforeAuthentication|TestVerifiedAccessActualPanelHandler|TestVerifiedAccessNeverAuthenticatesOnPinMismatch)$$' ./internal/sshx); \

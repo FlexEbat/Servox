@@ -17,14 +17,14 @@ func InventoryRole(op string) store.Role {
 		return store.RoleViewer
 	case "servers.maintenance", "servers.maintenance.bulk":
 		return store.RoleOperator
-	case "groups.create", "groups.patch", "groups.delete", "servers.create", "servers.patch", "servers.forget", "servers.hostkey", "servers.hostkey.accept", "servers.access.verify", "servers.service-key.get", "servers.service-key.issue", "servers.service-key.discard":
+	case "groups.create", "groups.patch", "groups.delete", "servers.create", "servers.patch", "servers.forget", "servers.hostkey", "servers.hostkey.accept", "servers.access.verify", factsOp, "servers.service-key.get", "servers.service-key.issue", "servers.service-key.discard":
 		return store.RoleAdmin
 	default:
 		return ""
 	}
 }
 
-func inventory(t *store.AuthTx, a access, op string, in Input) (Result, error) {
+func (s *Service) inventory(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 	var out Result
 	id := int64(0)
 	switch op {
@@ -74,6 +74,9 @@ func inventory(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 		return out, e
 	case "servers.get":
 		rec, e := t.InventoryDetail(id)
+		if e == nil {
+			rec.FactsAvailable = s.factsAvailable(t, a, rec)
+		}
 		out.Data = rec
 		return out, e
 	case "servers.create", "servers.patch":
