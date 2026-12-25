@@ -44,7 +44,7 @@ func (c *authFixtureConn) BeginTx(ctx context.Context, o driver.TxOptions) (driv
 }
 
 // AuthFaultFixture is compiled ONLY into internal/store's test binary. It
-// creates an in-memory v1 SQLite database, never opens a filesystem path, and
+// creates an in-memory current SQLite database, never opens a filesystem path, and
 // lets the external integration test fail one genuine statement at a time.
 func AuthFaultFixture(t *testing.T, before func(string) error) *Store {
 	t.Helper()
@@ -58,5 +58,8 @@ func AuthFaultFixture(t *testing.T, before func(string) error) *Store {
 	if _, e := db.Exec(mainV1); e != nil {
 		t.Fatal(e)
 	}
-	return &Store{main: db}
+	if _, e := db.Exec(mainV2); e != nil {
+		t.Fatal(e)
+	}
+	return &Store{main: db, mainVersion: mainSchemaVersion}
 }

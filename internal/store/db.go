@@ -3,7 +3,9 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -463,11 +465,24 @@ func (s *Store) GetSetting(ctx context.Context, key string) (json.RawMessage, bo
 	return readSetting(ctx, s.main, key)
 }
 func (s *Store) PutSetting(ctx context.Context, key string, value json.RawMessage) error {
+	if key == "ssh.deny_cidrs" {
+		return s.Tx(ctx, func(t *Tx) error { return t.PutSetting(ctx, key, value) })
+	}
 	return putSetting(ctx, s.main, key, value)
 }
 func (t *Tx) GetSetting(ctx context.Context, key string) (json.RawMessage, bool, error) {
 	return readSetting(ctx, t.db, key)
 }
 func (t *Tx) PutSetting(ctx context.Context, key string, value json.RawMessage) error {
-	return putSetting(ctx, t.db, key, value)
+	if e := putSetting(ctx, t.db, key, value); e != nil {
+		return e
+	}
+	if key == "ssh.deny_cidrs" {
+		// Retire authorization obtained before even a subsequently reverted policy
+		// write. The revision is nonsecret metadata, committed with the setting.
+		revision := make([]byte, 32)
+		_, _ = rand.Read(revision)
+		return putMeta(ctx, t.db, candidatePolicyMarker, hex.EncodeToString(revision))
+	}
+	return nil
 }

@@ -13,6 +13,7 @@
   import VerifyAccess from "./VerifyAccess.svelte";
   import ServiceKey from "./ServiceKey.svelte";
   import type { ServiceDraftAction, ServiceDraft } from "./service-key-data";
+  import type { CandidateDraft, CandidateAction } from "./candidate-data";
   import RecordedTopology from "./RecordedTopology.svelte";
   import type { TextKey } from "../../i18n/ru";
   import {
@@ -53,7 +54,10 @@
   let staleReason = $state<"keyStale" | "pinProofChanged">("keyStale");
   let accessIssue = $state<TextKey | null>(null);
   let serviceNotice = $state<TextKey | null>(null),
-    serviceInitial = $state<ServiceDraft | null>(null);
+    serviceInitial = $state<ServiceDraft | null>(null),
+    candidateInitial = $state<CandidateDraft | null>(null),
+    candidateNotice = $state<TextKey | null>(null),
+    serviceRefreshEpoch = $state(0);
   let statusRefreshFailed = $state(false);
   let factsNotice = $state(false),
     factsIssue = $state(false);
@@ -120,6 +124,8 @@
     if (next !== "service") {
       serviceNotice = null;
       serviceInitial = null;
+      candidateInitial = null;
+      candidateNotice = null;
     }
     if (next !== "facts") factsNotice = false;
   }
@@ -130,6 +136,8 @@
     ++gen;
     factsNotice = false;
     serviceInitial = null;
+    candidateInitial = null;
+    candidateNotice = null;
     item = detailCard(v, item?.recorded_facts, item?.recorded_facts_at);
     phase = "ready";
   }
@@ -139,6 +147,8 @@
     statusRefreshFailed = false;
     factsNotice = false;
     serviceInitial = null;
+    candidateInitial = null;
+    candidateNotice = null;
     try {
       const v = await api<Server>("/servers/" + id);
       if (rev !== gen) return;
@@ -187,14 +197,24 @@
         return;
       if (!v || v.id !== serverID) throw Error();
       serviceInitial = null;
+      candidateInitial = null;
+      candidateNotice = null;
+      // Even an unchanged card revision does not prove that the owner policy
+      // or session-scoped promotion permission survived this explicit refresh.
+      serviceRefreshEpoch++;
       item = detailCard(v);
     } catch {
       if (
         rev === gen &&
         item?.id === serverID &&
         endpointRevision(item.endpoint_revision) === shown
-      )
+      ) {
         statusRefreshFailed = true;
+        serviceInitial = null;
+        candidateInitial = null;
+        candidateNotice = null;
+        serviceRefreshEpoch++;
+      }
     }
   }
   async function refreshFacts(
@@ -283,9 +303,44 @@
     serviceInitial = value;
     void focusCard();
   }
+  function serviceCandidateCompleted(
+    serverID: string,
+    shown: string,
+    card: Server,
+    newCurrent: ServiceDraft,
+    newCandidate: CandidateDraft,
+    action: CandidateAction,
+  ) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown ||
+      activeTab !== "service"
+    )
+      return;
+    snapshot(card);
+    serviceNotice = null;
+    serviceInitial = newCurrent;
+    candidateInitial = newCandidate;
+    candidateNotice =
+      action === "issue"
+        ? "candidateCreated"
+        : action === "discard"
+          ? "candidateDiscarded"
+          : action === "verify"
+            ? "candidateProofSaved"
+            : "candidatePromoted";
+    void focusCard();
+  }
   function invalidateService(serverID: string, shown: string, reason: TextKey) {
+    if (
+      item?.id !== serverID ||
+      endpointRevision(item.endpoint_revision) !== shown
+    )
+      return;
     serviceNotice = null;
     serviceInitial = null;
+    candidateInitial = null;
+    candidateNotice = null;
     invalidateAccess(serverID, shown, reason);
   }
   async function loadGroups() {
@@ -417,7 +472,7 @@
           {#if operator}<Maintenance item={card} changed={snapshot} onbusy={v=>maintenancePending=v}/>{/if}</div>
       {:else if section==='key'&&mayInspect}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host+':'+card.port}<KeyInspection item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateEndpoint} refresh={refreshCard} {staleReason}/>{/key}
       {:else if section==='access'&&mayVerify}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint}<VerifyAccess item={card} {me} {fresh} invalidate={()=>fresh=''} renew={refreshIdentity} stale={invalidateAccess} observed={refreshObservation}/>{/key}
-      {:else if section==='service'&&mayService}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint+':'+card.host_key?.key_type+':'+card.host_key?.pinned_at+':'+card.status}<ServiceKey item={card} {me} {fresh} notice={serviceNotice} initialDraft={serviceInitial} invalidate={()=>fresh=''} renew={refreshIdentity} refresh={refreshCard} changed={serviceChanged} proofCompleted={serviceProofCompleted} stale={invalidateService}/>{/key}
+      {:else if section==='service'&&mayService}{#key card.id+':'+endpointRevision(card.endpoint_revision)+':'+card.host_key?.fingerprint+':'+card.host_key?.key_type+':'+card.host_key?.pinned_at+':'+card.status+':'+serviceRefreshEpoch}<ServiceKey item={card} {me} {fresh} notice={serviceNotice} initialDraft={serviceInitial} initialCandidate={candidateInitial} {candidateNotice} invalidate={()=>fresh=''} renew={refreshIdentity} refresh={refreshCard} changed={serviceChanged} proofCompleted={serviceProofCompleted} candidateCompleted={serviceCandidateCompleted} stale={invalidateService}/>{/key}
       {/if}
     {/snippet}
   </Tabs></div>

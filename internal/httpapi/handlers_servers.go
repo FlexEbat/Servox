@@ -29,6 +29,11 @@ var inventoryRoutes = []route{
 	{"POST", "servers/{id}/service-key", "servers.service-key.issue", "endpoint_revision confirm_name", "server.service_key_issue"},
 	{"DELETE", "servers/{id}/service-key", "servers.service-key.discard", "endpoint_revision confirm_name expected_fingerprint", "server.service_key_discard"},
 	{"POST", "servers/{id}/service-key/verify", "servers.service-key.verify", "endpoint_revision confirm_name expected_fingerprint", "server.service_key_verify"},
+	{"GET", "servers/{id}/service-key/candidate", "servers.service-key.candidate_get", "", ""},
+	{"POST", "servers/{id}/service-key/candidate", "servers.service-key.candidate_issue", "endpoint_revision confirm_name current_fingerprint", "server.service_key_candidate_issue"},
+	{"DELETE", "servers/{id}/service-key/candidate", "servers.service-key.candidate_discard", "endpoint_revision confirm_name current_fingerprint candidate_fingerprint", "server.service_key_candidate_discard"},
+	{"POST", "servers/{id}/service-key/candidate/verify", "servers.service-key.candidate_verify", "endpoint_revision confirm_name current_fingerprint candidate_fingerprint", "server.service_key_candidate_verify"},
+	{"POST", "servers/{id}/service-key/candidate/promote", "servers.service-key.candidate_promote", "endpoint_revision confirm_name current_fingerprint candidate_fingerprint", "server.service_key_candidate_promote"},
 	{"POST", "servers/{id}/verify-access", "servers.access.verify", "endpoint_revision username method password private_key passphrase", "server.access_verify"},
 	{"POST", "servers/{id}/facts/inspect", "servers.facts.inspect", "endpoint_revision username method password private_key passphrase", "server.facts_inspect"},
 }

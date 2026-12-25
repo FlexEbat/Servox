@@ -6,11 +6,14 @@ import (
 )
 
 func serviceKeyOp(op string) bool {
-	return op == "servers.service-key.get" || op == "servers.service-key.issue" || op == "servers.service-key.discard"
+	return candidateKeyOp(op) || op == "servers.service-key.get" || op == "servers.service-key.issue" || op == "servers.service-key.discard"
 }
 
 func (s *Service) serviceKey(t *store.AuthTx, a access, op string, in Input) (Result, error) {
 	var out Result
+	if candidateKeyOp(op) {
+		return s.serviceCandidate(t, a, op, in)
+	}
 	if !serviceKeyOp(op) {
 		return out, store.ErrInventoryNotFound
 	}

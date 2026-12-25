@@ -49,6 +49,39 @@ const uncertainServiceProof = {
   outcome: "unconfirmed",
   checked_at: "2026-03-01T10:00:01.123456789Z",
 };
+const candidatePublic =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgEA";
+const candidateFingerprint =
+  "SHA256:oIVTIburEfZKUwOmv9YkLGMk4rLhYLrW27NcxmLbxTU";
+const currentForCandidate = {
+  ...localService,
+  created_at: "2026-02-01T10:00:00.123456789Z",
+};
+const absentCandidate = {
+  ...absentService,
+  current_fingerprint: serviceFingerprint,
+  current_created_at: currentForCandidate.created_at,
+  promote_available: false,
+};
+const stagedCandidate = {
+  ...absentCandidate,
+  state: "local_only",
+  public_key: candidatePublic,
+  fingerprint: candidateFingerprint,
+  created_at: "2026-03-01T10:00:00.123456789Z",
+  proof_available: true,
+};
+const acceptedCandidateProof = () => ({
+  outcome: "verified",
+  checked_at: new Date(Date.now() - 1500)
+    .toISOString()
+    .replace(/Z$/, "000000Z"),
+});
+const provedCandidate = () => ({
+  ...stagedCandidate,
+  last_proof: acceptedCandidateProof(),
+  promote_available: true,
+});
 const firstRevision = "a".repeat(64),
   nextRevision = "b".repeat(64);
 const facts = {
@@ -89,6 +122,7 @@ async function stub(
     topology?: unknown;
     recordedStatus?: string;
     serviceKey?: unknown;
+    candidate?: unknown;
   } = {},
 ) {
   const localRoot = fixtureEnv("PW_SERVOX_MAIN");
@@ -118,6 +152,17 @@ async function stub(
     serviceReply: null as KeyReply | null,
     serviceProofs: [] as { body: unknown; noBearer: boolean }[],
     serviceProofReply: null as KeyReply | null,
+    candidateKey: (opts.candidate ?? absentCandidate) as unknown,
+    candidateReads: 0,
+    candidateWrites: [] as {
+      action: string;
+      method: string;
+      body: unknown;
+      noBearer: boolean;
+    }[],
+    candidateReply: null as KeyReply | null,
+    candidateReadReply: null as KeyReply | null,
+    candidateProofOutcome: "verified" as "verified" | "unconfirmed",
     accepts: [] as { body: unknown; noBearer: boolean }[],
     acceptReply: null as KeyReply | null,
     verifications: [] as { body: unknown; noBearer: boolean }[],
@@ -254,6 +299,73 @@ async function stub(
       });
       if (state.verifyReply) return state.verifyReply(r);
       return r.fulfill({ json: { verified: true } });
+    }
+    if (
+      path === "/servers/41/service-key/candidate" ||
+      path === "/servers/41/service-key/candidate/verify" ||
+      path === "/servers/41/service-key/candidate/promote"
+    ) {
+      if (m === "GET" && path.endsWith("/candidate")) {
+        state.candidateReads++;
+        if (state.candidateReadReply) return state.candidateReadReply(r);
+        return r.fulfill({
+          json: {
+            ...(state.candidateKey as object),
+            endpoint_revision: state.endpointRevision,
+          },
+        });
+      }
+      const action = path.endsWith("/verify")
+        ? "verify"
+        : path.endsWith("/promote")
+          ? "promote"
+          : m === "DELETE"
+            ? "discard"
+            : "issue";
+      const body = req.postDataJSON();
+      state.candidateWrites.push({
+        action,
+        method: m,
+        body,
+        noBearer: !req.headers().authorization,
+      });
+      if (state.candidateReply) return state.candidateReply(r);
+      if (body.endpoint_revision !== state.endpointRevision)
+        return fail(r, 409, "conflict_state");
+      state.endpointRevision = String.fromCharCode(
+        97 + state.candidateWrites.length,
+      ).repeat(64);
+      if (action === "issue") state.candidateKey = stagedCandidate;
+      if (action === "discard") state.candidateKey = absentCandidate;
+      if (action === "verify")
+        state.candidateKey = {
+          ...stagedCandidate,
+          last_proof:
+            state.candidateProofOutcome === "verified"
+              ? acceptedCandidateProof()
+              : uncertainServiceProof,
+          promote_available: state.candidateProofOutcome === "verified",
+        };
+      if (action === "promote") {
+        state.serviceKey = {
+          ...currentForCandidate,
+          public_key: candidatePublic,
+          fingerprint: candidateFingerprint,
+          created_at: stagedCandidate.created_at,
+          last_proof: null,
+        };
+        state.candidateKey = {
+          ...absentCandidate,
+          current_fingerprint: candidateFingerprint,
+          current_created_at: stagedCandidate.created_at,
+        };
+      }
+      return r.fulfill({
+        json: {
+          ...(state.candidateKey as object),
+          endpoint_revision: state.endpointRevision,
+        },
+      });
     }
     if (path === "/servers/41/service-key/verify" && m === "POST") {
       const body = req.postDataJSON();
@@ -2808,6 +2920,545 @@ test("An authoritative mismatch refresh and narrow maintenance update discard th
   await expect(serviceTab(page)).toHaveCount(0);
   await expect(proofAccepted(page)).toHaveCount(0);
   expect(f.state.serviceProofs).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+const candidateLoad = (page: Page) =>
+  page.getByRole("button", { name: "Загрузить состояние замены", exact: true });
+const candidateIssue = (page: Page) =>
+  page.getByRole("button", { name: "Подготовить новый ключ", exact: true });
+const candidateVerify = (page: Page) =>
+  page.getByRole("button", {
+    name: "Однократно проверить новый ключ",
+    exact: true,
+  });
+const candidatePromote = (page: Page) =>
+  page.getByRole("button", {
+    name: "Заменить текущий ключ локально",
+    exact: true,
+  });
+const candidateDiscard = (page: Page) =>
+  page.getByRole("button", { name: "Отменить подготовку замены", exact: true });
+const candidateDialog = (page: Page) => page.getByRole("dialog");
+async function candidateConfirm(
+  page: Page,
+  kind: "issue" | "verify" | "promote" | "discard",
+) {
+  const button =
+    kind === "issue"
+      ? candidateIssue(page)
+      : kind === "verify"
+        ? candidateVerify(page)
+        : kind === "promote"
+          ? candidatePromote(page)
+          : candidateDiscard(page);
+  await button.click();
+  const dlg = candidateDialog(page);
+  await dlg
+    .getByLabel("Точное название карточки", { exact: true })
+    .fill("Локальный образец");
+  await dlg
+    .getByLabel("Точный отпечаток текущего ключа SHA256", { exact: true })
+    .fill(serviceFingerprint);
+  if (kind !== "issue")
+    await dlg
+      .getByLabel("Точный отпечаток нового ключа SHA256", { exact: true })
+      .fill(candidateFingerprint);
+}
+const candidateSubmit = (
+  page: Page,
+  kind: "issue" | "verify" | "promote" | "discard",
+) =>
+  candidateDialog(page).getByRole("button", {
+    name:
+      kind === "issue"
+        ? "Создать новый ключ локально"
+        : kind === "verify"
+          ? "Проверить новый ключ один раз"
+          : kind === "promote"
+            ? "Подтвердить локальную замену"
+            : "Удалить только новый ключ",
+    exact: true,
+  });
+const candidateAccepted = (page: Page) =>
+  page.getByText("Новый ключ принят при проверке", { exact: false });
+const candidateUnconfirmed = (page: Page) =>
+  page.getByText("Принятие нового ключа не подтверждено", { exact: false });
+async function openCandidate(page: Page, root: string) {
+  await page.goto(root + "/servers/41");
+  await serviceTab(page).click();
+  await expect(candidateLoad(page)).toHaveCount(0);
+  await serviceLoad(page).click();
+  await expect(candidateLoad(page)).toBeVisible();
+  await candidateLoad(page).click();
+}
+
+test("Candidate staging, signed proof and local replacement each require separate exact confirmation and authoritative reconciliation", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: currentForCandidate,
+  });
+  await page.goto(f.root + "/servers/41");
+  await serviceTab(page).click();
+  await expect(candidateLoad(page)).toHaveCount(0);
+  await serviceLoad(page).click();
+  await expect(candidateLoad(page)).toBeVisible();
+  expect(f.state.candidateReads).toBe(0);
+  await candidateLoad(page).click();
+  await expect(candidateIssue(page)).toBeVisible();
+  expect(f.state.candidateReads).toBe(1);
+  await candidateIssue(page).focus();
+  await page.keyboard.press("Enter");
+  const dlg = candidateDialog(page);
+  await expect(
+    dlg.getByText(serviceFingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(candidateSubmit(page, "issue")).toBeDisabled();
+  await dlg
+    .getByLabel("Точное название карточки", { exact: true })
+    .fill("Локальный образец");
+  await dlg
+    .getByLabel("Точный отпечаток текущего ключа SHA256", { exact: true })
+    .fill(serviceFingerprint.slice(0, -1));
+  await expect(candidateSubmit(page, "issue")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await expect(candidateIssue(page)).toBeFocused();
+  expect(f.state.candidateWrites).toEqual([]);
+  await candidateConfirm(page, "issue");
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  f.state.candidateReadReply = async (r) => {
+    await hold;
+    await r.fulfill({
+      json: {
+        ...(f.state.candidateKey as object),
+        endpoint_revision: f.state.endpointRevision,
+      },
+    });
+  };
+  await candidateSubmit(page, "issue").click();
+  await expect.poll(() => f.state.candidateReads).toBe(2);
+  expect(f.state.details).toBe(2);
+  expect(f.state.serviceReads).toBe(2);
+  await expect(
+    page.getByText(
+      "Новая локальная заготовка создана. Текущий ключ сохранён.",
+      { exact: true },
+    ),
+  ).toHaveCount(0);
+  release();
+  await expect(candidateVerify(page)).toBeVisible();
+  await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
+  await expect(page.getByText(candidatePublic, { exact: true })).toBeVisible();
+  await expect(serviceDiscard(page)).toHaveCount(0);
+  await expect(candidatePromote(page)).toHaveCount(0);
+  await expect(
+    page.getByText(
+      "Новая локальная заготовка создана. Текущий ключ сохранён.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  f.state.candidateReadReply = null;
+  await candidateConfirm(page, "verify");
+  await expect(
+    dlg.getByText(olderPin.fingerprint, { exact: true }),
+  ).toBeVisible();
+  await dlg
+    .getByLabel("Точный отпечаток нового ключа SHA256", { exact: true })
+    .fill(candidateFingerprint.slice(1));
+  await expect(candidateSubmit(page, "verify")).toBeDisabled();
+  await dlg
+    .getByLabel("Точный отпечаток нового ключа SHA256", { exact: true })
+    .fill(candidateFingerprint);
+  await page.setViewportSize({ width: 320, height: 780 });
+  await accessibility(page);
+  expect(await dlg.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(
+    true,
+  );
+  await candidateSubmit(page, "verify").click();
+  await expect(candidateAccepted(page)).toBeVisible();
+  await expect(candidatePromote(page)).toBeVisible();
+  await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
+  await expect(page.getByText(candidatePublic, { exact: true })).toBeVisible();
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await candidateConfirm(page, "promote");
+  await expect(
+    dlg.getByText(serviceFingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dlg.getByText(candidateFingerprint, { exact: true }),
+  ).toBeVisible();
+  await candidateSubmit(page, "promote").click();
+  await expect(
+    page.getByText(
+      "Локальный ключ заменён. Доступ на удалённом узле не изменялся панелью.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(page.getByText(servicePublic, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(candidatePublic, { exact: true })).toBeVisible();
+  await expect(candidateAccepted(page)).toHaveCount(0);
+  await expect(candidateIssue(page)).toBeVisible();
+  await expect(serviceDiscard(page)).toBeVisible();
+  const base = {
+    confirm_name: "Локальный образец",
+    current_fingerprint: serviceFingerprint,
+  };
+  expect(f.state.candidateWrites).toEqual([
+    {
+      action: "issue",
+      method: "POST",
+      body: { ...base, endpoint_revision: firstRevision },
+      noBearer: true,
+    },
+    {
+      action: "verify",
+      method: "POST",
+      body: {
+        ...base,
+        endpoint_revision: nextRevision,
+        candidate_fingerprint: candidateFingerprint,
+      },
+      noBearer: true,
+    },
+    {
+      action: "promote",
+      method: "POST",
+      body: {
+        ...base,
+        endpoint_revision: "c".repeat(64),
+        candidate_fingerprint: candidateFingerprint,
+      },
+      noBearer: true,
+    },
+  ]);
+  expect(f.state.details).toBe(4);
+  expect(f.state.serviceReads).toBe(4);
+  expect(f.state.candidateReads).toBe(4);
+  expect(f.state.serviceWrites).toEqual([]);
+  expect(f.state.serviceProofs).toEqual([]);
+  expect(f.state.calls).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("A mismatch still permits explicit local candidate discard but not proof or replacement", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    recordedStatus: "host_key_mismatch",
+    serviceKey: currentForCandidate,
+    candidate: provedCandidate(),
+  });
+  await openCandidate(page, f.root);
+  await expect(candidateDiscard(page)).toBeVisible();
+  await expect(candidateVerify(page)).toHaveCount(0);
+  await expect(candidatePromote(page)).toHaveCount(0);
+  await expect(candidateAccepted(page)).toHaveCount(0);
+  await expect(serviceDiscard(page)).toHaveCount(0);
+  await candidateConfirm(page, "discard");
+  await candidateSubmit(page, "discard").click();
+  await expect(
+    page.getByText("Подготовка замены отменена. Текущий ключ сохранён.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
+  await expect(page.getByText(candidatePublic, { exact: true })).toHaveCount(0);
+  await expect(serviceDiscard(page)).toBeVisible();
+  await expect(candidateIssue(page)).toHaveCount(0);
+  expect(f.state.candidateWrites).toEqual([
+    {
+      action: "discard",
+      method: "DELETE",
+      body: {
+        endpoint_revision: firstRevision,
+        confirm_name: "Локальный образец",
+        current_fingerprint: serviceFingerprint,
+        candidate_fingerprint: candidateFingerprint,
+      },
+      noBearer: true,
+    },
+  ]);
+  expect(f.state.calls).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("Candidate workflow is HTTPS-only, requires a current draft and honors proof and promotion capabilities", async ({
+  page,
+}) => {
+  for (const opts of [
+    { serviceKey: currentForCandidate },
+    { insecure: true, serviceKey: currentForCandidate },
+    { secure: true, serviceKey: absentService },
+    { secure: true, role: "viewer" as const, serviceKey: currentForCandidate },
+  ]) {
+    const f = await stub(page, { ...opts, fresh: true, hostKey: olderPin });
+    await page.goto(f.root + "/servers/41");
+    if (opts.role === "viewer") await expect(serviceTab(page)).toHaveCount(0);
+    else {
+      await serviceTab(page).click();
+      if (opts.insecure) await expect(serviceLoad(page)).toHaveCount(0);
+      else {
+        await serviceLoad(page).click();
+        if (opts.serviceKey.state === "absent")
+          await expect(
+            page.getByText("Локальная заготовка отсутствует.", { exact: true }),
+          ).toBeVisible();
+        else
+          await expect(
+            page.getByText(servicePublic, { exact: true }),
+          ).toBeVisible();
+      }
+    }
+    await expect(candidateLoad(page)).toHaveCount(0);
+    expect(f.state.candidateReads).toBe(0);
+    expect(f.state.foreign).toBe(0);
+    await page.unrouteAll();
+  }
+  for (const candidate of [
+    { ...stagedCandidate, proof_available: false },
+    { ...provedCandidate(), promote_available: false },
+  ]) {
+    const f = await stub(page, {
+      secure: true,
+      fresh: true,
+      hostKey: olderPin,
+      serviceKey: currentForCandidate,
+      candidate,
+    });
+    await openCandidate(page, f.root);
+    await expect(candidateDiscard(page)).toBeVisible();
+    await expect(candidatePromote(page)).toHaveCount(0);
+    if (!candidate.proof_available)
+      await expect(candidateVerify(page)).toHaveCount(0);
+    else {
+      await expect(candidateVerify(page)).toBeVisible();
+      await expect(candidateAccepted(page)).toBeVisible();
+    }
+    expect(f.state.candidateWrites).toEqual([]);
+    expect(f.state.foreign).toBe(0);
+    await page.unrouteAll();
+  }
+});
+
+test("An unconfirmed candidate proof never authorizes or automatically retries local promotion", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: currentForCandidate,
+    candidate: stagedCandidate,
+  });
+  await openCandidate(page, f.root);
+  f.state.candidateProofOutcome = "unconfirmed";
+  await candidateConfirm(page, "verify");
+  await candidateSubmit(page, "verify").click();
+  await expect(candidateUnconfirmed(page)).toBeVisible();
+  await expect(candidatePromote(page)).toHaveCount(0);
+  await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
+  await expect(page.getByText(candidatePublic, { exact: true })).toBeVisible();
+  expect(f.state.candidateWrites).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+for (const failure of [
+  "stale",
+  "malformed",
+  "unmatched candidate",
+  "pin changed",
+  "current changed",
+  "uncorrelated error",
+  "same revision",
+] as const) {
+  test(`Candidate proof ${failure} never displays success or replays automatically`, async ({
+    page,
+  }) => {
+    const f = await stub(page, {
+      secure: true,
+      fresh: true,
+      hostKey: olderPin,
+      serviceKey: currentForCandidate,
+      candidate: stagedCandidate,
+    });
+    await openCandidate(page, f.root);
+    await candidateConfirm(page, "verify");
+    f.state.candidateReply = async (r) => {
+      if (failure === "stale") return f.fail(r, 409, "conflict_state");
+      if (failure === "malformed")
+        return r.fulfill({
+          json: {
+            ...provedCandidate(),
+            endpoint_revision: nextRevision,
+            private: "PRIVATE-DIAGNOSTIC",
+          },
+        });
+      if (failure === "uncorrelated error")
+        return r.fulfill({
+          status: 403,
+          json: {
+            error: { code: "step_up_required", field: "PRIVATE-DIAGNOSTIC" },
+            request_id: "unknown",
+          },
+        });
+      if (failure !== "same revision") f.state.endpointRevision = nextRevision;
+      const offered = provedCandidate();
+      f.state.candidateKey =
+        failure === "unmatched candidate" ? stagedCandidate : offered;
+      if (failure === "pin changed")
+        f.state.hostKey = { ...key, pinned_at: "2026-02-02T10:00:00Z" };
+      if (failure === "current changed")
+        f.state.serviceKey = {
+          ...currentForCandidate,
+          created_at: stagedCandidate.created_at,
+        };
+      return r.fulfill({
+        json: {
+          ...offered,
+          endpoint_revision: f.state.endpointRevision,
+        },
+      });
+    };
+    await candidateSubmit(page, "verify").click();
+    await expect(page.getByRole("alert")).toHaveText(
+      failure === "stale"
+        ? "Состояние подготовки замены изменилось или подтверждение истекло. Обновите карточку и подтвердите действие заново."
+        : "Результат действия с новым ключом не подтверждён. Обновите карточку и заново загрузите состояние замены.",
+    );
+    await expect(serviceTab(page)).toHaveCount(0);
+    await expect(candidateAccepted(page)).toHaveCount(0);
+    await expect(candidatePromote(page)).toHaveCount(0);
+    await expect(
+      page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+    ).toHaveCount(0);
+    expect(f.state.candidateWrites).toHaveLength(1);
+    await page
+      .getByRole("button", { name: "Обновить карточку", exact: true })
+      .click();
+    await serviceTab(page).click();
+    await expect(candidateLoad(page)).toHaveCount(0);
+    expect(f.state.candidateWrites).toHaveLength(1);
+    expect(f.state.foreign).toBe(0);
+    expect(f.state.unexpected).toBe(0);
+  });
+}
+
+test("Candidate confirmation requiring server step-up loses both draft projections and cannot resume automatically", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: currentForCandidate,
+    candidate: stagedCandidate,
+  });
+  await openCandidate(page, f.root);
+  await candidateConfirm(page, "verify");
+  f.state.fresh = false;
+  f.state.candidateReply = (r) => f.fail(r, 403, "step_up_required");
+  await candidateSubmit(page, "verify").click();
+  await expect(page.getByLabel("Пароль", { exact: true })).toBeVisible();
+  await expect(candidateLoad(page)).toHaveCount(0);
+  await expect(page.getByText(candidatePublic, { exact: true })).toHaveCount(0);
+  expect(f.state.candidateWrites).toHaveLength(1);
+  await page.getByLabel("Пароль", { exact: true }).fill("synthetic-only-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(serviceLoad(page)).toBeVisible();
+  await expect(candidateLoad(page)).toHaveCount(0);
+  expect(f.state.serviceReads).toBe(1);
+  expect(f.state.candidateReads).toBe(1);
+  expect(f.state.candidateWrites).toHaveLength(1);
+  await serviceLoad(page).click();
+  await expect(candidateLoad(page)).toBeVisible();
+  await candidateLoad(page).click();
+  await candidateVerify(page).click();
+  await expect(
+    candidateDialog(page).getByLabel("Точное название карточки", {
+      exact: true,
+    }),
+  ).toHaveValue("");
+  await expect(
+    candidateDialog(page).getByLabel("Точный отпечаток текущего ключа SHA256", {
+      exact: true,
+    }),
+  ).toHaveValue("");
+  await expect(
+    candidateDialog(page).getByLabel("Точный отпечаток нового ключа SHA256", {
+      exact: true,
+    }),
+  ).toHaveValue("");
+  await expect(candidateSubmit(page, "verify")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  expect(f.state.candidateWrites).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("Candidate expiry and an unchanged-revision local refresh require renewed explicit review rather than retaining promotion authority", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: currentForCandidate,
+    candidate: provedCandidate(),
+  });
+  await openCandidate(page, f.root);
+  await expect(candidatePromote(page)).toBeVisible();
+  f.state.candidateKey = { ...provedCandidate(), promote_available: false };
+  await page
+    .getByRole("button", {
+      name: "Обновить сохранённое состояние",
+      exact: true,
+    })
+    .click();
+  await expect(candidateLoad(page)).toHaveCount(0);
+  await expect(candidateAccepted(page)).toHaveCount(0);
+  expect(f.state.details).toBe(2);
+  expect(f.state.candidateReads).toBe(1);
+  await serviceLoad(page).click();
+  await candidateLoad(page).click();
+  await expect(candidateAccepted(page)).toBeVisible();
+  await expect(candidatePromote(page)).toHaveCount(0);
+  f.state.candidateKey = {
+    ...provedCandidate(),
+    last_proof: acceptedServiceProof,
+  };
+  await candidateLoad(page).click();
+  await expect(
+    page.getByText(
+      "По часам браузера срок подтверждения истёк или ещё не наступил. Обновите состояние замены; панель проверит актуальность.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(candidatePromote(page)).toHaveCount(0);
+  expect(f.state.candidateWrites).toEqual([]);
   expect(f.state.foreign).toBe(0);
   expect(f.state.unexpected).toBe(0);
 });
