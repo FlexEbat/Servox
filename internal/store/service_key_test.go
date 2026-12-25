@@ -188,6 +188,17 @@ func TestInventoryServiceKeyDraftRekeyAndCanary(t *testing.T) {
 		if e != nil || v != draft {
 			t.Fatal("rekey changed public projection")
 		}
+		if e = tx.WithServiceProofSeed(card.ID, draft.EndpointRevision, draft.Fingerprint, next, func(seed secrets.Secret) error {
+			if !bytes.Equal(seed.Reveal(), saved.Reveal()) {
+				t.Fatal("rekey changed proof seed")
+			}
+			return nil
+		}); e != nil {
+			return e
+		}
+		if e = tx.WithServiceProofSeed(card.ID, draft.EndpointRevision, draft.Fingerprint, old, func(secrets.Secret) error { t.Fatal("old master used for proof"); return nil }); !errors.Is(e, ErrInventoryConflict) {
+			t.Fatal("old master accepted proof seed")
+		}
 		var enc string
 		if e = tx.db.QueryRowContext(tx.ctx, "SELECT private_key_enc FROM server_credential WHERE server_id=?", card.ID).Scan(&enc); e != nil {
 			return e

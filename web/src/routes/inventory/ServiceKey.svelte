@@ -5,16 +5,19 @@
   import FormField from "../../lib/ui/FormField.svelte";
   import Input from "../../lib/ui/Input.svelte";
   import ConfirmStep from "../ConfirmStep.svelte";
-  import { api } from "../../lib/api";
-  import { tr } from "../identity/model";
+  import { api, APIError } from "../../lib/api";
+  import { tr, displayTime } from "../identity/model";
   import { endpointRevision } from "./detail-data";
   import {
     serviceDraft,
     serviceDigestAvailable,
     serviceMutation,
+    serviceProof,
+    matchesServiceProof,
     serviceFault,
     type ServiceDraft,
     type ServiceAction,
+    type ServiceDraftAction,
   } from "./service-key-data";
   import type { TextKey } from "../../i18n/ru";
   import type { Me } from "../types";
@@ -24,20 +27,29 @@
     me,
     fresh,
     notice,
+    initialDraft,
     invalidate,
     renew,
     refresh,
     changed,
+    proofCompleted,
     stale,
   }: {
     item: Server;
     me: Me;
     fresh: string;
     notice: TextKey | null;
+    initialDraft: ServiceDraft | null;
     invalidate: () => void;
     renew: () => Promise<void>;
     refresh: () => Promise<void>;
-    changed: (action: ServiceAction) => Promise<void>;
+    changed: (action: ServiceDraftAction) => Promise<void>;
+    proofCompleted: (
+      id: string,
+      shown: string,
+      card: Server,
+      value: ServiceDraft,
+    ) => void;
     stale: (id: string, shown: string, reason: TextKey) => void;
   } = $props();
   let mode = $state<"idle" | "loading" | "ready" | "step" | "failed">("idle"),
@@ -52,7 +64,7 @@
   let active: AbortController | undefined,
     revision = 0,
     live = false,
-    mutationInFlight = false;
+    mutationInFlight: { id: string; revision: string } | undefined;
   let shown = $derived(endpointRevision(item.endpoint_revision));
   let eligible = $derived(
     item.inventory_only === true &&
@@ -85,13 +97,25 @@
     allowed && draft?.state === "absent" && item.status !== "host_key_mismatch",
   );
   let canDiscard = $derived(allowed && draft?.state === "local_only");
+  let canVerify = $derived(
+    canDiscard &&
+      draft?.proof_available === true &&
+      (item.status === "unknown" || item.status === "offline"),
+  );
+  function actionAllowed(kind: ServiceAction) {
+    return kind === "issue"
+      ? canCreate
+      : kind === "discard"
+        ? canDiscard
+        : canVerify;
+  }
   let pending = $derived(
     action
       ? serviceMutation(action, draft, item.name, typedName, typedFingerprint)
       : null,
   );
   function clear() {
-    mutationInFlight = false;
+    mutationInFlight = undefined;
     revision++;
     active?.abort();
     active = undefined;
@@ -105,13 +129,20 @@
   }
   onMount(() => {
     live = true;
+    if (
+      initialDraft &&
+      eligible &&
+      digestAvailable &&
+      initialDraft.endpoint_revision === shown
+    ) {
+      draft = initialDraft;
+      mode = "ready";
+    }
     const hide = () => {
-      const uncertain = mutationInFlight,
-        id = item.id,
-        sent = shown;
+      const uncertain = mutationInFlight;
       live = false;
       clear();
-      if (uncertain) stale(id, sent, "serviceUncertain");
+      if (uncertain) stale(uncertain.id, uncertain.revision, "serviceUncertain");
     };
     const show = () => {
       live = true;
@@ -217,13 +248,7 @@
     typedFingerprint = "";
   }
   async function begin(kind: ServiceAction) {
-    if (
-      !live ||
-      busy ||
-      action ||
-      mode !== "ready" ||
-      (kind === "issue" ? !canCreate : !canDiscard)
-    )
+    if (!live || busy || action || mode !== "ready" || !actionAllowed(kind))
       return;
     if (!(Date.parse(fresh) > Date.now())) {
       await step();
@@ -235,40 +260,73 @@
     action = kind;
   }
   async function submit() {
-    if (
-      !live ||
-      busy ||
-      !action ||
-      !pending ||
-      (action === "issue" ? !canCreate : !canDiscard)
-    )
-      return;
+    if (!live || busy || !action || !pending || !actionAllowed(action)) return;
     if (!(Date.parse(fresh) > Date.now())) {
       await step();
       return;
     }
     if (!requireDigest()) return;
     const kind = action,
+      previous = item,
+      previousDraft = draft,
       body = pending,
       at = ++revision,
       id = item.id,
       sent = shown,
       controller = new AbortController();
     active = controller;
-    mutationInFlight = true;
+    mutationInFlight = { id, revision: sent };
     busy = true;
     typedName = "";
     typedFingerprint = "";
     message = null;
+    let reconciling = false;
     try {
-      const raw = await api<unknown>("/servers/" + id + "/service-key", {
-        method: kind === "issue" ? "POST" : "DELETE",
-        body,
-        signal: controller.signal,
-      });
+      const raw = await api<unknown>(
+        "/servers/" + id + "/service-key" + (kind === "verify" ? "/verify" : ""),
+        {
+          method: kind === "discard" ? "DELETE" : "POST",
+          body,
+          signal: controller.signal,
+        },
+      );
+      if (!current(at, id, sent)) return;
+      if (kind === "verify") {
+        const observed = serviceProof(raw);
+        if (!observed) {
+          clear();
+          stale(id, sent, "serviceUncertain");
+          return;
+        }
+        // Never announce an uncorrelated mutation reply. Read both authoritative
+        // projections and publish only a matching committed, historical result.
+        reconciling = true;
+        const card = await api<Server>("/servers/" + id, {
+          signal: controller.signal,
+        });
+        if (!current(at, id, sent)) return;
+        if (!card || card.id !== id) throw Error();
+        const value = await serviceDraft(
+          await api<unknown>("/servers/" + id + "/service-key", {
+            signal: controller.signal,
+          }),
+        );
+        if (!current(at, id, sent)) return;
+        if (
+          !value ||
+          !matchesServiceProof(previous, card, previousDraft, value, observed)
+        ) {
+          clear();
+          stale(id, sent, "serviceUncertain");
+          return;
+        }
+        clear();
+        proofCompleted(id, sent, card, value);
+        return;
+      }
       const value = await serviceDraft(raw);
       if (!current(at, id, sent)) return;
-      mutationInFlight = false;
+      mutationInFlight = undefined;
       // A mutation must describe the expected state and a fresh committed revision.
       if (
         !value ||
@@ -283,7 +341,11 @@
       await changed(kind);
     } catch (e) {
       if (!current(at, id, sent)) return;
-      const fault = serviceFault(e);
+      const fault =
+        kind === "verify" &&
+        (reconciling || !(e instanceof APIError) || !e.hasWireEnvelope)
+          ? "serviceUncertain"
+          : serviceFault(e);
       clear();
       if (fault === "keyStep") {
         await step();
@@ -315,16 +377,23 @@
 {#if message}<p role="alert">{tr(message)}</p>{/if}
 {#if draft}
 {#if draft.state==='absent'}<p>{tr('serviceAbsent')}</p>
-{:else}<p>{tr('serviceLocal')}</p><dl class="identity-facts"><div class="identity-wide"><dt>{tr('servicePublic')}</dt><dd><code>{draft.public_key}</code></dd></div><div class="identity-wide"><dt>{tr('serviceFingerprint')}</dt><dd><code>{draft.fingerprint}</code></dd></div><div><dt>{tr('serviceCreatedAt')}</dt><dd><time datetime={draft.created_at}>{draft.created_at}</time></dd></div></dl><p>{tr('serviceDiscardHint')}</p>{/if}
+{:else}<p>{tr('serviceLocal')}</p><dl class="identity-facts"><div class="identity-wide"><dt>{tr('servicePublic')}</dt><dd><code>{draft.public_key}</code></dd></div><div class="identity-wide"><dt>{tr('serviceFingerprint')}</dt><dd><code>{draft.fingerprint}</code></dd></div><div><dt>{tr('serviceCreatedAt')}</dt><dd><time datetime={draft.created_at}>{draft.created_at}</time></dd></div></dl><p>{tr('serviceDiscardHint')}</p>
+{#if draft.last_proof && draft.endpoint_revision===shown && !busy && (item.status==='unknown'||item.status==='offline')}
+<dl class="identity-facts"><div class="identity-wide"><dt>{tr('serviceProofTitle')}</dt><dd><span role="status">{tr(draft.last_proof.outcome==='verified'?'serviceProofAccepted':'serviceProofUnconfirmed')} <time datetime={draft.last_proof.checked_at} title={draft.last_proof.checked_at}>{displayTime(draft.last_proof.checked_at,me.user.locale,me.user.timezone)}</time></span></dd></div></dl><p>{tr('serviceProofHistory')}</p>
+{/if}
+{#if !draft.proof_available&&item.status!=='host_key_mismatch'}<p>{tr('serviceVerifyUnavailable')}</p>{/if}
+{/if}
 {/if}
 <div class="identity-actions"><button type="button" class="secondary" bind:this={loadButton} disabled={busy||!!action} onclick={()=>void load()}>{tr('serviceLoad')}</button>
 {#if canCreate}<button type="button" disabled={busy} onclick={()=>void begin('issue')}>{tr('serviceCreate')}</button>{/if}
+{#if canVerify}<button type="button" disabled={busy} onclick={()=>void begin('verify')}>{tr('serviceVerify')}</button>{/if}
 {#if canDiscard}<button type="button" class="danger-outline" disabled={busy} onclick={()=>void begin('discard')}>{tr('serviceDiscard')}</button>{/if}</div>
-<Modal open={!!action} title={tr(action==='discard'?'serviceDiscard':'serviceCreate')} {busy} closeLabel={tr('cancel')} onclose={cancel}>
-{#if action}<p>{tr(action==='discard'?'serviceDiscardHint':'serviceCreateHint')}</p><p><strong>{item.name}</strong></p>
+<Modal open={!!action} title={tr(action==='verify'?'serviceVerify':action==='discard'?'serviceDiscard':'serviceCreate')} {busy} closeLabel={tr('cancel')} onclose={cancel}>
+{#if action}<p>{tr(action==='verify'?'serviceVerifyHint':action==='discard'?'serviceDiscardHint':'serviceCreateHint')}</p><p><strong>{item.name}</strong></p>
+{#if action==='verify'}<dl class="identity-facts"><div><dt>{tr('invHost')}</dt><dd><code>{item.host}</code></dd></div><div><dt>{tr('invPort')}</dt><dd>{item.port}</dd></div><div class="identity-wide"><dt>{tr('serviceProofPin')}</dt><dd><code>{item.host_key?.fingerprint}</code></dd></div></dl>{/if}
 <FormField label={tr('invForgetPhrase')}>{#snippet children(id,hint,bad)}<Input {id} disabled={busy} value={typedName} onchange={x=>typedName=x} invalid={bad} describedBy={hint} maxlength={256} autocomplete="off"/>{/snippet}</FormField>
-{#if action==='discard'&&draft}<p><code>{draft.fingerprint}</code></p><FormField label={tr('serviceExpected')}>{#snippet children(id,hint,bad)}<Input {id} disabled={busy} value={typedFingerprint} onchange={x=>typedFingerprint=x} invalid={bad} describedBy={hint} maxlength={128} autocomplete="off"/>{/snippet}</FormField>{/if}
-<button type="button" class={action==='discard'?'danger-outline':undefined} disabled={!pending||busy} aria-busy={busy} onclick={()=>void submit()}>{tr(action==='discard'?'serviceDiscardConfirm':'serviceCreateConfirm')}</button>{/if}
+{#if action!=='issue'&&draft}<p><code>{draft.fingerprint}</code></p><FormField label={tr('serviceExpected')}>{#snippet children(id,hint,bad)}<Input {id} disabled={busy} value={typedFingerprint} onchange={x=>typedFingerprint=x} invalid={bad} describedBy={hint} maxlength={128} autocomplete="off"/>{/snippet}</FormField>{/if}
+<button type="button" class={action==='discard'?'danger-outline':undefined} disabled={!pending||busy} aria-busy={busy} onclick={()=>void submit()}>{tr(action==='verify'?'serviceVerifyConfirm':action==='discard'?'serviceDiscardConfirm':'serviceCreateConfirm')}</button>{/if}
 </Modal>
 {/if}
 {/if}

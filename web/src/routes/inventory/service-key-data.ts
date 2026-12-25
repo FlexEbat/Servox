@@ -1,9 +1,12 @@
 import { APIError } from "../../lib/api";
 import type { TextKey } from "../../i18n/ru";
+import type { Server } from "./model";
 import {
   endpointRevision,
   keyObservation,
   recordedInstant,
+  recordedFactsTime,
+  storedHostKey,
 } from "./detail-data";
 export function serviceDigestAvailable(
   secure: boolean,
@@ -11,13 +14,20 @@ export function serviceDigestAvailable(
 ): boolean {
   return secure && typeof digest === "function";
 }
-export type ServiceAction = "issue" | "discard";
+export type ServiceDraftAction = "issue" | "discard";
+export type ServiceAction = ServiceDraftAction | "verify";
+export type ServiceProof = {
+  outcome: "verified" | "unconfirmed";
+  checked_at: string;
+};
 export type ServiceDraft = {
   state: "absent" | "local_only";
   public_key: string;
   fingerprint: string;
   created_at: string;
   endpoint_revision: string;
+  proof_available: boolean;
+  last_proof: ServiceProof | null;
 };
 const fields = [
   "state",
@@ -25,6 +35,8 @@ const fields = [
   "fingerprint",
   "created_at",
   "endpoint_revision",
+  "proof_available",
+  "last_proof",
 ];
 const ed25519Header = [
   0, 0, 0, 11, 115, 115, 104, 45, 101, 100, 50, 53, 53, 49, 57, 0, 0, 0, 32,
@@ -51,6 +63,21 @@ function timestamp(raw: unknown): string {
   // recordedInstant already rejects out-of-range RFC3339 offsets through Date.parse.
   return value;
 }
+// Exact historical proof contract: no details from the endpoint and no inferred state.
+export function serviceProof(raw: unknown): ServiceProof | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return null;
+  const x = raw as Record<string, unknown>;
+  if (
+    Object.keys(x).length !== 2 ||
+    !Object.hasOwn(x, "outcome") ||
+    !Object.hasOwn(x, "checked_at") ||
+    (x.outcome !== "verified" && x.outcome !== "unconfirmed")
+  )
+    return null;
+  const at = recordedFactsTime(x.checked_at);
+  return at.length === 30 ? { outcome: x.outcome, checked_at: at } : null;
+}
 // Public metadata only. Refuse rather than display a partial or unexpectedly widened response.
 export async function serviceDraft(raw: unknown): Promise<ServiceDraft | null> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw))
@@ -62,15 +89,23 @@ export async function serviceDraft(raw: unknown): Promise<ServiceDraft | null> {
   )
     return null;
   const revision = endpointRevision(x.endpoint_revision);
-  if (!revision) return null;
+  if (!revision || typeof x.proof_available !== "boolean") return null;
+  const last_proof = serviceProof(x.last_proof);
+  if (x.last_proof !== null && !last_proof) return null;
   if (x.state === "absent")
-    return x.public_key === "" && x.fingerprint === "" && x.created_at === ""
+    return x.public_key === "" &&
+      x.fingerprint === "" &&
+      x.created_at === "" &&
+      !x.proof_available &&
+      !last_proof
       ? {
           state: "absent",
           public_key: "",
           fingerprint: "",
           created_at: "",
           endpoint_revision: revision,
+          proof_available: false,
+          last_proof: null,
         }
       : null;
   if (
@@ -103,6 +138,8 @@ export async function serviceDraft(raw: unknown): Promise<ServiceDraft | null> {
       fingerprint,
       created_at,
       endpoint_revision: revision,
+      proof_available: x.proof_available,
+      last_proof,
     };
   } catch {
     return null;
@@ -128,10 +165,52 @@ export function serviceMutation(
   };
   if (action === "issue") return draft.state === "absent" ? base : null;
   return draft.state === "local_only" &&
+    (action === "discard" || draft.proof_available) &&
     typedFingerprint === draft.fingerprint &&
     !!keyObservation({ key_type: "ssh-ed25519", fingerprint: typedFingerprint })
     ? { ...base, expected_fingerprint: typedFingerprint }
     : null;
+}
+// Only a fresh detail and public draft read may confirm the committed proof.
+export function matchesServiceProof(
+  before: Server,
+  after: Server,
+  oldDraft: ServiceDraft | null,
+  newDraft: ServiceDraft | null,
+  expected: ServiceProof,
+): boolean {
+  const priorRevision = endpointRevision(before.endpoint_revision),
+    prior = storedHostKey(before.host_key),
+    pin = storedHostKey(after.host_key),
+    revision = endpointRevision(after.endpoint_revision);
+  return (
+    before.inventory_only === true &&
+    (before.status === "unknown" || before.status === "offline") &&
+    !!priorRevision &&
+    !!prior?.fingerprint &&
+    !!pin?.fingerprint &&
+    pin.fingerprint === prior.fingerprint &&
+    pin.key_type === prior.key_type &&
+    pin.pinned_at === prior.pinned_at &&
+    after.inventory_only === true &&
+    after.id === before.id &&
+    after.name === before.name &&
+    after.host === before.host &&
+    after.port === before.port &&
+    (after.status === "unknown" || after.status === "offline") &&
+    !!revision &&
+    revision !== priorRevision &&
+    oldDraft?.state === "local_only" &&
+    oldDraft.proof_available &&
+    oldDraft.endpoint_revision === priorRevision &&
+    newDraft?.state === "local_only" &&
+    newDraft.endpoint_revision === revision &&
+    newDraft.fingerprint === oldDraft.fingerprint &&
+    newDraft.public_key === oldDraft.public_key &&
+    newDraft.created_at === oldDraft.created_at &&
+    newDraft.last_proof?.outcome === expected.outcome &&
+    newDraft.last_proof.checked_at === expected.checked_at
+  );
 }
 const faults: ReadonlyMap<string, TextKey> = new Map([
   ["400:confirmation_required", "serviceConfirmation"],
@@ -140,8 +219,12 @@ const faults: ReadonlyMap<string, TextKey> = new Map([
   ["401:unauthenticated", "keySession"],
   ["403:forbidden", "keyForbidden"],
   ["403:step_up_required", "keyStep"],
+  ["403:outbound_denied", "keyPolicyDenied"],
   ["404:not_found", "keyMissing"],
   ["409:conflict_state", "serviceStale"],
+  ["409:host_key_mismatch", "serviceProofMismatch"],
+  ["429:rate_limited", "keyLimit"],
+  ["502:hostkey_check_failed", "error.hostkey_check_failed"],
 ]);
 export function serviceFault(e: unknown): TextKey {
   return e instanceof APIError

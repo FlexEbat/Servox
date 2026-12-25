@@ -298,6 +298,12 @@ func (o Options) authHandler(w http.ResponseWriter, r *http.Request) bool {
 			} else {
 				result, e = s.VerifyServerAccess(ctx, readCookie(r, "servox_session", secure), input)
 			}
+		} else if rt.op == "servers.service-key.verify" {
+			if !credentialTransport(r, o) {
+				e = &auth.Fault{Status: 403, Code: "forbidden"}
+			} else {
+				result, e = s.VerifyServiceKeyProof(ctx, readCookie(r, "servox_session", secure), input)
+			}
 		} else if rt.op == "servers.service-key.get" || rt.op == "servers.service-key.issue" || rt.op == "servers.service-key.discard" {
 			allowed := credentialTransport(r, o)
 			if rt.op == "servers.service-key.get" {

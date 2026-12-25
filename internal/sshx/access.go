@@ -54,20 +54,31 @@ func (i *Inspector) InspectFacts(ctx context.Context, target netip.AddrPort, pin
 	return i.accessAttempt(ctx, target, pin, in, beforeDial, beforeChannel)
 }
 func (i *Inspector) accessAttempt(ctx context.Context, target netip.AddrPort, pin HostKey, in AccessCredentials, beforeDial, beforeChannel func(context.Context) error) (validate.HostFacts, error) {
-	var zero validate.HostFacts
+	var facts validate.HostFacts
+	e := i.accessGuard(target, pin, func() error {
+		var err error
+		facts, err = verifyAccess(ctx, target, pin, in, beforeDial, beforeChannel)
+		return err
+	})
+	return facts, e
+}
+
+// All manual authentication operations share the existing single-flight,
+// global cooldown and conservative per-endpoint failure window.
+func (i *Inspector) accessGuard(target netip.AddrPort, pin HostKey, attempt func() error) error {
 	if !i.Allowed(target) {
-		return zero, ErrHostKeyDenied
+		return ErrHostKeyDenied
 	}
 	if !validate.HostFingerprint(pin.Fingerprint) || !validate.HostKeyType(pin.KeyType) {
-		return zero, ErrPinnedKeyMismatch
+		return ErrPinnedKeyMismatch
 	}
 	if !i.mu.TryLock() {
-		return zero, ErrHostKeyBusy
+		return ErrHostKeyBusy
 	}
 	defer i.mu.Unlock()
 	now := time.Now()
 	if now.Before(i.next) {
-		return zero, ErrHostKeyBusy
+		return ErrHostKeyBusy
 	}
 	defer func() { i.next = time.Now().Add(10 * time.Second) }()
 	window := i.accessFailures[target]
@@ -75,9 +86,9 @@ func (i *Inspector) accessAttempt(ctx context.Context, target netip.AddrPort, pi
 		window = accessWindow{until: now.Add(5 * time.Minute)}
 	}
 	if window.count >= 3 {
-		return zero, ErrAccessLimited
+		return ErrAccessLimited
 	}
-	facts, e := verifyAccess(ctx, target, pin, in, beforeDial, beforeChannel)
+	e := attempt()
 	if errors.Is(e, ErrAccessRejected) {
 		if i.accessFailures == nil {
 			i.accessFailures = make(map[netip.AddrPort]accessWindow)
@@ -87,7 +98,7 @@ func (i *Inspector) accessAttempt(ctx context.Context, target netip.AddrPort, pi
 	} else if e == nil {
 		delete(i.accessFailures, target)
 	}
-	return facts, e
+	return e
 }
 
 func verifyAccess(ctx context.Context, target netip.AddrPort, pin HostKey, in AccessCredentials, beforeDial, beforeChannel func(context.Context) error) (validate.HostFacts, error) {

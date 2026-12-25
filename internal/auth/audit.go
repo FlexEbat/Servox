@@ -101,7 +101,7 @@ func (s *Service) event(t *store.AuthTx, ctx context.Context, override, result s
 // Only a SELECT of an already committed, authorized card can bind this
 // request's terminal audit to the server. Never attach a speculative new ID.
 func markKnownHostKeyTarget(ctx context.Context, id int64, intentCommitted bool) {
-	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && (v.record.Action == "server.hostkey_check" || v.record.Action == "server.hostkey_accept" || v.record.Action == "server.access_verify" || v.record.Action == "server.facts_inspect") {
+	if v, ok := ctx.Value(eventKey{}).(*eventInfo); ok && (v.record.Action == "server.hostkey_check" || v.record.Action == "server.hostkey_accept" || v.record.Action == "server.access_verify" || v.record.Action == "server.facts_inspect" || v.record.Action == "server.service_key_verify") {
 		v.record.EntityID = id
 		v.record.ServerID = id
 		v.hostKeyIntent = intentCommitted

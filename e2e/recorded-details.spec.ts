@@ -29,12 +29,25 @@ const absentService = {
   public_key: "",
   fingerprint: "",
   created_at: "",
+  proof_available: false,
+  last_proof: null,
 };
 const localService = {
   state: "local_only",
   public_key: servicePublic,
   fingerprint: serviceFingerprint,
   created_at: "2026-02-01T10:00:00Z",
+  proof_available: false,
+  last_proof: null,
+};
+const verifiableService = { ...localService, proof_available: true };
+const acceptedServiceProof = {
+  outcome: "verified",
+  checked_at: "2026-03-01T10:00:00.123456789Z",
+};
+const uncertainServiceProof = {
+  outcome: "unconfirmed",
+  checked_at: "2026-03-01T10:00:01.123456789Z",
 };
 const firstRevision = "a".repeat(64),
   nextRevision = "b".repeat(64);
@@ -103,6 +116,8 @@ async function stub(
     serviceReads: 0,
     serviceWrites: [] as { method: string; body: unknown; noBearer: boolean }[],
     serviceReply: null as KeyReply | null,
+    serviceProofs: [] as { body: unknown; noBearer: boolean }[],
+    serviceProofReply: null as KeyReply | null,
     accepts: [] as { body: unknown; noBearer: boolean }[],
     acceptReply: null as KeyReply | null,
     verifications: [] as { body: unknown; noBearer: boolean }[],
@@ -239,6 +254,24 @@ async function stub(
       });
       if (state.verifyReply) return state.verifyReply(r);
       return r.fulfill({ json: { verified: true } });
+    }
+    if (path === "/servers/41/service-key/verify" && m === "POST") {
+      const body = req.postDataJSON();
+      state.serviceProofs.push({
+        body,
+        noBearer: !req.headers().authorization,
+      });
+      if (state.serviceProofReply) return state.serviceProofReply(r);
+      if (body.endpoint_revision !== state.endpointRevision)
+        return fail(r, 409, "conflict_state");
+      const last_proof =
+        state.serviceProofs.length === 1
+          ? acceptedServiceProof
+          : uncertainServiceProof;
+      state.serviceKey = { ...verifiableService, last_proof };
+      state.endpointRevision =
+        state.serviceProofs.length === 1 ? nextRevision : "c".repeat(64);
+      return r.fulfill({ json: last_proof });
     }
     if (
       path === "/servers/41/service-key" ||
@@ -1450,7 +1483,7 @@ test("The HTTPS administrator explicitly issues and discards a local-only draft 
   ).toBeVisible();
   await expect(
     page.getByText(
-      "Локальная заготовка ключа, не установлена и не проверена на узле.",
+      "Панель хранит ключ локально и не устанавливает его на узле.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -1553,7 +1586,7 @@ test("Service draft metadata is admin-only and HTTP never offers creation or del
   await expect(page.getByText(servicePublic, { exact: true })).toBeVisible();
   await expect(
     page.getByText(
-      "Создание и удаление заготовки доступны только через HTTPS.",
+      "Создание, удаление и проверка заготовки доступны только через HTTPS.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -2379,4 +2412,402 @@ test("BUG-58: a matching observation on a concurrently replaced pin is not a suc
   await expect(factsBegin(page)).toBeVisible();
   expect(f.state.factRequests).toHaveLength(1);
   expect(f.state.foreign).toBe(0);
+});
+
+const serviceVerify = (page: Page) =>
+  page.getByRole("button", { name: "Однократно проверить ключ", exact: true });
+const serviceProofModal = (page: Page) =>
+  page.getByRole("dialog", { name: "Однократно проверить ключ", exact: true });
+const serviceProofSubmit = (page: Page) =>
+  serviceProofModal(page).getByRole("button", {
+    name: "Проверить ключ один раз",
+    exact: true,
+  });
+const proofAccepted = (page: Page) =>
+  page.getByText("Ключ принят при последней проверке", { exact: false });
+const proofUnconfirmed = (page: Page) =>
+  page.getByText("Принятие ключа не подтверждено", { exact: false });
+async function typeServiceProof(page: Page) {
+  await serviceVerify(page).click();
+  const dlg = serviceProofModal(page);
+  await dlg
+    .getByLabel("Точное название карточки", { exact: true })
+    .fill("Локальный образец");
+  await dlg
+    .getByLabel("Точный отпечаток заготовки SHA256", { exact: true })
+    .fill(serviceFingerprint);
+}
+test("One explicit service key proof checks only the chosen public digest and shows the correlated committed historical result", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    hostKey: olderPin,
+    serviceKey: verifiableService,
+  });
+  await page.goto(f.root + "/servers/41");
+  await serviceTab(page).click();
+  await serviceLoad(page).click();
+  await expect(page.getByLabel("Пароль", { exact: true })).toBeVisible();
+  expect(f.state.serviceReads).toBe(0);
+  expect(f.state.serviceProofs).toEqual([]);
+  await page.getByLabel("Пароль", { exact: true }).fill("synthetic-only-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(serviceLoad(page)).toBeVisible();
+  expect(f.state.details).toBe(2);
+  expect(f.state.serviceReads).toBe(0);
+  await serviceLoad(page).click();
+  await expect(serviceVerify(page)).toBeVisible();
+  await expect(proofAccepted(page)).toHaveCount(0);
+  await serviceVerify(page).focus();
+  await page.keyboard.press("Enter");
+  const dlg = serviceProofModal(page);
+  await expect(
+    dlg.getByText(olderPin.fingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dlg.getByText(serviceFingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    dlg.getByLabel("Точное название карточки", { exact: true }),
+  ).toHaveValue("");
+  await expect(serviceProofSubmit(page)).toBeDisabled();
+  await dlg
+    .getByLabel("Точное название карточки", { exact: true })
+    .fill("Локальный образец ");
+  await dlg
+    .getByLabel("Точный отпечаток заготовки SHA256", { exact: true })
+    .fill(serviceFingerprint);
+  await expect(serviceProofSubmit(page)).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await expect(serviceVerify(page)).toBeFocused();
+  expect(f.state.serviceProofs).toEqual([]);
+  await serviceVerify(page).click();
+  await expect(
+    dlg.getByLabel("Точное название карточки", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    dlg.getByLabel("Точный отпечаток заготовки SHA256", { exact: true }),
+  ).toHaveValue("");
+  await dlg
+    .getByLabel("Точное название карточки", { exact: true })
+    .fill("Локальный образец");
+  await dlg
+    .getByLabel("Точный отпечаток заготовки SHA256", { exact: true })
+    .fill(serviceFingerprint.slice(0, -1));
+  await expect(serviceProofSubmit(page)).toBeDisabled();
+  await dlg
+    .getByLabel("Точный отпечаток заготовки SHA256", { exact: true })
+    .fill(serviceFingerprint);
+  await page.setViewportSize({ width: 320, height: 780 });
+  await accessibility(page);
+  expect(await dlg.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(
+    true,
+  );
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  f.state.serviceReply = async (r) => {
+    await hold;
+    await r.fulfill({
+      json: {
+        ...(f.state.serviceKey as object),
+        endpoint_revision: f.state.endpointRevision,
+      },
+    });
+  };
+  await serviceProofSubmit(page).click();
+  await expect.poll(() => f.state.serviceReads).toBe(2);
+  expect(f.state.details).toBe(3);
+  await expect(proofAccepted(page)).toHaveCount(0);
+  expect(f.state.serviceProofs).toEqual([
+    {
+      body: {
+        endpoint_revision: firstRevision,
+        confirm_name: "Локальный образец",
+        expected_fingerprint: serviceFingerprint,
+      },
+      noBearer: true,
+    },
+  ]);
+  release();
+  await expect(dlg).toBeHidden();
+  await expect(proofAccepted(page)).toBeVisible();
+  await expect(
+    page.locator('time[datetime="' + acceptedServiceProof.checked_at + '"]'),
+  ).toBeVisible();
+  await expect(serviceTab(page)).toBeFocused();
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  f.state.serviceReply = null;
+  await typeServiceProof(page);
+  await serviceProofSubmit(page).click();
+  await expect(proofUnconfirmed(page)).toBeVisible();
+  await expect(proofAccepted(page)).toHaveCount(0);
+  await expect(
+    page.locator('time[datetime="' + uncertainServiceProof.checked_at + '"]'),
+  ).toBeVisible();
+  expect(f.state.serviceProofs).toEqual([
+    {
+      body: {
+        endpoint_revision: firstRevision,
+        confirm_name: "Локальный образец",
+        expected_fingerprint: serviceFingerprint,
+      },
+      noBearer: true,
+    },
+    {
+      body: {
+        endpoint_revision: nextRevision,
+        confirm_name: "Локальный образец",
+        expected_fingerprint: serviceFingerprint,
+      },
+      noBearer: true,
+    },
+  ]);
+  expect(f.state.serviceReads).toBe(3);
+  expect(f.state.details).toBe(4);
+  expect(f.state.serviceWrites).toEqual([]);
+  expect(f.state.calls).toEqual([]);
+  expect(f.state.verifications).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("Service key proof is gated by fresh HTTPS admin, verified current pin and explicit owner capability", async ({
+  page,
+}) => {
+  for (const opts of [
+    { secure: true, role: "viewer" as const, hostKey: olderPin },
+    { secure: true, role: "operator" as const, hostKey: olderPin },
+    { secure: true, archive: true, hostKey: olderPin },
+    { secure: true, hostKey: emptyPin },
+  ]) {
+    const f = await stub(page, {
+      ...opts,
+      fresh: true,
+      serviceKey: verifiableService,
+    });
+    await page.goto(f.root + "/servers/41");
+    await expect(serviceTab(page)).toHaveCount(0);
+    expect(f.state.serviceReads).toBe(0);
+    expect(f.state.serviceProofs).toEqual([]);
+    expect(f.state.foreign).toBe(0);
+    await page.unrouteAll();
+  }
+  for (const opts of [
+    { serviceKey: verifiableService },
+    { secure: true, serviceKey: localService },
+    {
+      secure: true,
+      recordedStatus: "host_key_mismatch",
+      serviceKey: { ...verifiableService, last_proof: acceptedServiceProof },
+    },
+    { secure: true, serviceKey: absentService },
+  ]) {
+    const f = await stub(page, { ...opts, fresh: true, hostKey: olderPin });
+    await page.goto(f.root + "/servers/41");
+    await serviceTab(page).click();
+    await serviceLoad(page).click();
+    if (opts.serviceKey.state === "absent")
+      await expect(
+        page.getByText("Локальная заготовка отсутствует.", { exact: true }),
+      ).toBeVisible();
+    else
+      await expect(
+        page.getByText(servicePublic, { exact: true }),
+      ).toBeVisible();
+    await expect(serviceVerify(page)).toHaveCount(0);
+    await expect(proofAccepted(page)).toHaveCount(0);
+    expect(f.state.serviceProofs).toEqual([]);
+    expect(f.state.foreign).toBe(0);
+    await page.unrouteAll();
+  }
+});
+
+for (const mode of [
+  "malformed",
+  "stale",
+  "mismatch",
+  "correlation",
+  "pin changed",
+  "draft changed",
+  "uncorrelated error",
+  "reconcile unavailable",
+  "same revision",
+] as const) {
+  test(`Service key proof ${mode} fails closed and never automatically retries`, async ({
+    page,
+  }) => {
+    const f = await stub(page, {
+      secure: true,
+      fresh: true,
+      hostKey: olderPin,
+      serviceKey: { ...verifiableService, last_proof: acceptedServiceProof },
+    });
+    await page.goto(f.root + "/servers/41");
+    await serviceTab(page).click();
+    await serviceLoad(page).click();
+    await expect(proofAccepted(page)).toBeVisible();
+    await typeServiceProof(page);
+    f.state.serviceProofReply = async (r) => {
+      if (mode === "malformed")
+        return r.fulfill({
+          json: { ...uncertainServiceProof, raw: "PRIVATE-DIAGNOSTIC" },
+        });
+      if (mode === "stale") return f.fail(r, 409, "conflict_state");
+      if (mode === "mismatch") return f.fail(r, 409, "host_key_mismatch");
+      if (mode === "uncorrelated error")
+        return r.fulfill({
+          status: 403,
+          json: {
+            error: { code: "step_up_required", field: "PRIVATE-DIAGNOSTIC" },
+            request_id: "unknown",
+          },
+        });
+      if (mode !== "same revision") f.state.endpointRevision = nextRevision;
+      if (mode === "reconcile unavailable")
+        f.state.serviceReply = (r) => f.fail(r, 403, "step_up_required");
+      f.state.serviceKey = {
+        ...verifiableService,
+        last_proof:
+          mode === "correlation" ? acceptedServiceProof : uncertainServiceProof,
+        ...(mode === "draft changed"
+          ? { created_at: "2026-02-02T10:00:00Z" }
+          : {}),
+      };
+      if (mode === "pin changed")
+        f.state.hostKey = { ...key, pinned_at: "2026-02-02T00:00:00Z" };
+      return r.fulfill({ json: uncertainServiceProof });
+    };
+    await serviceProofSubmit(page).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      mode === "stale"
+        ? "Состояние локальной заготовки изменилось. Обновите карточку и подтвердите действие заново."
+        : mode === "mismatch"
+          ? "Ключ узла не совпал с закреплённым. Обновите карточку; результат проверки заготовки не подтверждён."
+          : "Результат действия не подтверждён. Обновите карточку и проверьте состояние заготовки.",
+    );
+    await expect(serviceTab(page)).toHaveCount(0);
+    await expect(proofAccepted(page)).toHaveCount(0);
+    await expect(proofUnconfirmed(page)).toHaveCount(0);
+    await expect(
+      page.getByText("PRIVATE-DIAGNOSTIC", { exact: true }),
+    ).toHaveCount(0);
+    expect(f.state.serviceProofs).toHaveLength(1);
+    expect(f.state.serviceWrites).toEqual([]);
+    await page
+      .getByRole("button", { name: "Обновить карточку", exact: true })
+      .click();
+    await serviceTab(page).click();
+    await expect(serviceVerify(page)).toHaveCount(0);
+    expect(f.state.serviceProofs).toHaveLength(1);
+    expect(f.state.foreign).toBe(0);
+    expect(f.state.unexpected).toBe(0);
+  });
+}
+
+test("A service key proof requiring a new step-up clears the old confirmation and requires a separate explicit action", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: { ...verifiableService, last_proof: acceptedServiceProof },
+  });
+  await page.goto(f.root + "/servers/41");
+  await serviceTab(page).click();
+  await serviceLoad(page).click();
+  await expect(proofAccepted(page)).toBeVisible();
+  await typeServiceProof(page);
+  f.state.fresh = false;
+  f.state.serviceProofReply = (r) => f.fail(r, 403, "step_up_required");
+  await serviceProofSubmit(page).click();
+  await expect(serviceProofModal(page)).toBeHidden();
+  await expect(proofAccepted(page)).toHaveCount(0);
+  await expect(page.getByLabel("Пароль", { exact: true })).toBeVisible();
+  expect(f.state.serviceProofs).toHaveLength(1);
+  await page.getByLabel("Пароль", { exact: true }).fill("synthetic-only-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(serviceLoad(page)).toBeVisible();
+  await expect(serviceVerify(page)).toHaveCount(0);
+  expect(f.state.serviceReads).toBe(1);
+  expect(f.state.serviceProofs).toHaveLength(1);
+  await serviceLoad(page).click();
+  await expect(serviceVerify(page)).toBeVisible();
+  await serviceVerify(page).click();
+  await expect(
+    serviceProofModal(page).getByLabel("Точное название карточки", {
+      exact: true,
+    }),
+  ).toHaveValue("");
+  await expect(
+    serviceProofModal(page).getByLabel("Точный отпечаток заготовки SHA256", {
+      exact: true,
+    }),
+  ).toHaveValue("");
+  await expect(serviceProofSubmit(page)).toBeDisabled();
+  await page.keyboard.press("Escape");
+  expect(f.state.serviceProofs).toHaveLength(1);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
+});
+
+test("An authoritative mismatch refresh and narrow maintenance update discard the previously displayed service proof", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    serviceKey: { ...verifiableService, last_proof: acceptedServiceProof },
+  });
+  await page.goto(f.root + "/servers/41");
+  await serviceTab(page).click();
+  await serviceLoad(page).click();
+  await expect(proofAccepted(page)).toBeVisible();
+  f.state.recordedStatus = "host_key_mismatch";
+  await page
+    .getByRole("button", {
+      name: "Обновить сохранённое состояние",
+      exact: true,
+    })
+    .click();
+  await expect(proofAccepted(page)).toHaveCount(0);
+  await expect(serviceVerify(page)).toHaveCount(0);
+  await serviceLoad(page).click();
+  await expect(serviceDiscard(page)).toBeVisible();
+  await expect(proofAccepted(page)).toHaveCount(0);
+  await expect(serviceVerify(page)).toHaveCount(0);
+  await tab(page, "Обслуживание").click();
+  const deadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  await page
+    .getByLabel("Обслуживание до", { exact: true })
+    .fill(
+      new Date(deadline.getTime() - deadline.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16),
+    );
+  await page
+    .getByRole("button", { name: "Сохранить период", exact: true })
+    .click();
+  await expect(serviceTab(page)).toHaveCount(0);
+  await expect(proofAccepted(page)).toHaveCount(0);
+  expect(f.state.serviceProofs).toEqual([]);
+  expect(f.state.foreign).toBe(0);
+  expect(f.state.unexpected).toBe(0);
 });

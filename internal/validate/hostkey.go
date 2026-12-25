@@ -103,3 +103,8 @@ type HostFacts struct {
 func (f HostFacts) Valid() bool {
 	return f.OSID != "" && RecordedFact("os_id", f.OSID) == f.OSID && f.OSVersion != "" && RecordedFact("os_version", f.OSVersion) == f.OSVersion && f.Kernel != "" && RecordedFact("kernel", f.Kernel) == f.Kernel && f.Arch != "" && RecordedFact("arch", f.Arch) == f.Arch
 }
+
+// ServiceProofUser is a dedicated non-root account chosen only at startup.
+var serviceProofUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+func ServiceProofUser(v string) bool { return v != "root" && serviceProofUser.MatchString(v) }
