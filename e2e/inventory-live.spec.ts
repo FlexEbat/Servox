@@ -245,6 +245,70 @@ test("S4.1 BUG-38: a real private catalog retains an offline card and never navi
       page.getByRole("link", { name: renamed, exact: true }),
     ).toHaveCount(0);
     expect((await browser.get(api + "servers/" + id)).status()).toBe(404);
+
+    // The real local wizard uses the committed create response and detail
+    // snapshot; the actual default-empty policy must refuse its optional
+    // explicit inspection, with no DNS or SSH to the saved synthetic name.
+    await page.goto(srv.origin + "/servers/new");
+    await page
+      .getByLabel("Название карточки", { exact: true })
+      .fill("Локальный мастер");
+    await page
+      .getByLabel("Адрес узла", { exact: true })
+      .fill("Wizard.example.invalid");
+    await page
+      .getByRole("button", { name: "Проверить данные", exact: true })
+      .click();
+    const wizardCreated = page.waitForResponse(
+      (r) => r.url() === api + "servers" && r.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: "Создать карточку", exact: true })
+      .click();
+    const wizardResponse = await wizardCreated;
+    expect(wizardResponse.status()).toBe(201);
+    const wizard = await wizardResponse.json();
+    await expect(page).toHaveURL(srv.origin + "/servers/new?card=" + wizard.id);
+    await expect(inspect).toBeVisible();
+    expect(inspections).toBe(2);
+    await page.reload();
+    await expect(inspect).toBeVisible();
+    expect(inspections).toBe(2);
+    const wizardDetail = await (
+      await browser.get(api + "servers/" + wizard.id)
+    ).json();
+    expect(wizardDetail.host).toBe("wizard.example.invalid");
+    expect(wizardDetail.endpoint_revision).toMatch(/^[a-f0-9]{64}$/);
+    const wizardRefused = page.waitForResponse(
+      (r) =>
+        r.url() === api + "servers/hostkey-scan" &&
+        r.request().method() === "POST",
+    );
+    await inspect.click();
+    const wizardDenied = await wizardRefused;
+    expect(wizardDenied.status()).toBe(403);
+    expect((await wizardDenied.json()).error.code).toBe("outbound_denied");
+    expect(wizardDenied.request().postDataJSON()).toEqual({
+      server_id: wizard.id,
+      endpoint_revision: wizardDetail.endpoint_revision,
+    });
+    expect(inspections).toBe(3);
+    await page
+      .getByRole("link", { name: "Завершить мастер", exact: true })
+      .click();
+    await expect(page).toHaveURL(srv.origin + "/servers/" + wizard.id);
+    const retained = await (
+      await browser.get(api + "servers/" + wizard.id)
+    ).json();
+    expect(retained.host_key).toEqual({
+      fingerprint: "",
+      key_type: "",
+      pinned_at: "",
+    });
+    expect(retained.status).toBe("unknown");
+    const catalog = await (await browser.get(api + "servers")).json();
+    expect(catalog.total).toBe(1);
+    expect(inspections).toBe(3);
     expect(foreign).toBe(0);
   } finally {
     await srv.stop();

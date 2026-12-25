@@ -803,7 +803,7 @@ test("The direct card wizard is admin-only and reviews local metadata before cre
   await button(page, "Проверить данные").click();
   await button(page, "Создать карточку").click();
   await expect(
-    page.getByText("Карточка создана.", { exact: false }),
+    page.getByText("Карточка сохранена.", { exact: false }),
   ).toBeVisible();
   expect(f.writes).toHaveLength(1);
   expect(f.writes[0].p).toBe("/servers");
@@ -818,3 +818,531 @@ test("The direct card wizard is admin-only and reviews local metadata before cre
   expect(r.writes).toEqual([]);
   expect(r.external).toBe(0);
 });
+
+const wizardRevision = "a".repeat(64),
+  wizardNext = "b".repeat(64);
+const wizardProof = {
+  fingerprint: "SHA256:" + "A".repeat(43),
+  key_type: "ssh-ed25519",
+};
+const wizardUnpinned = { fingerprint: "", key_type: "", pinned_at: "" };
+const wizardPin = { ...wizardProof, pinned_at: "2026-02-01T10:00:00Z" };
+
+async function enterWizard(page: Page, name = "Мастер доверия") {
+  await page.goto(origin() + "/servers/new");
+  await page.getByLabel("Название карточки").fill(name);
+  await page.getByLabel("Адрес узла").fill("127.0.0.1");
+  await button(page, "Проверить данные").click();
+  await button(page, "Создать карточку").click();
+}
+
+test("Local add wizard resumes saved card and requires manual fingerprint proof and pin confirmation", async ({
+  page,
+}) => {
+  let pinned = false;
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers/50" && m === "GET") {
+        await r.fulfill({
+          json: {
+            ...f.rows.find((x) => x.id === "50"),
+            host_key: pinned ? wizardPin : wizardUnpinned,
+            endpoint_revision: pinned ? wizardNext : wizardRevision,
+          },
+        });
+        return true;
+      }
+      if (p === "/servers/hostkey-scan" && m === "POST") {
+        await r.fulfill({ json: { ...wizardProof, keys: [wizardProof] } });
+        return true;
+      }
+      if (p === "/servers/50/hostkey/accept" && m === "POST") {
+        pinned = true;
+        await r.fulfill({ json: { old: wizardUnpinned, new: wizardProof } });
+        return true;
+      }
+      return false;
+    },
+  });
+  await enterWizard(page);
+  await expect(page).toHaveURL(origin() + "/servers/new?card=50");
+  await expect(button(page, "Запросить отпечаток")).toBeVisible();
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+  await page.reload();
+  await expect(button(page, "Запросить отпечаток")).toBeVisible();
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+  await page.setViewportSize({ width: 320, height: 780 });
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Тема", { exact: true }).selectOption(theme);
+    await accessibility(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await button(page, "Запросить отпечаток").click();
+  await page.getByRole("radio").check();
+  await button(page, "Закрепить ключ").click();
+  const dialog = page.getByRole("dialog", {
+    name: "Закрепить ключ",
+    exact: true,
+  });
+  await expect(
+    dialog.getByRole("button", { name: "Подтвердить отпечаток" }),
+  ).toBeDisabled();
+  await dialog
+    .getByLabel("Ожидаемый отпечаток SHA256")
+    .fill(wizardProof.fingerprint);
+  await dialog.getByRole("button", { name: "Подтвердить отпечаток" }).click();
+  await expect(
+    page.getByText("Сохранённый закреплённый ключ", { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, "Запросить отпечаток")).toHaveCount(0);
+  expect(f.writes.map((x) => x.p)).toEqual([
+    "/servers",
+    "/servers/hostkey-scan",
+    "/servers/50/hostkey/accept",
+  ]);
+  expect(f.writes[1].b).toEqual({
+    server_id: "50",
+    endpoint_revision: wizardRevision,
+  });
+  expect(f.writes[2].b).toEqual({
+    endpoint_revision: wizardRevision,
+    ...wizardProof,
+    previous_fingerprint: "",
+    previous_key_type: "",
+  });
+  await page
+    .getByRole("link", { name: "Завершить мастер", exact: true })
+    .click();
+  await expect(page).toHaveURL(origin() + "/servers/50");
+  expect(f.external).toBe(0);
+  expect(f.unexpected).toEqual([]);
+});
+
+test("Cancel before saving or finish unpinned never checks an endpoint", async ({
+  page,
+}) => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers/50" && m === "GET") {
+        await r.fulfill({
+          json: {
+            ...f.rows.find((x) => x.id === "50"),
+            host_key: wizardUnpinned,
+            endpoint_revision: wizardRevision,
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto(origin() + "/servers/new");
+  await page.getByLabel("Название карточки").fill("Отмена");
+  await button(page, "Отмена").click();
+  await expect(page).toHaveURL(origin() + "/servers");
+  expect(f.writes).toEqual([]);
+  await enterWizard(page);
+  await expect(button(page, "Запросить отпечаток")).toBeVisible();
+  await page
+    .getByRole("link", { name: "Завершить мастер", exact: true })
+    .click();
+  await expect(page).toHaveURL(origin() + "/servers/50");
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+  expect(f.external).toBe(0);
+});
+
+test("Ambiguous creation is never replayed after reload", async ({ page }) => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers" && m === "POST") {
+        f.rows.unshift({
+          ...record,
+          ...r.request().postDataJSON(),
+          id: "50",
+          inventory_only: true,
+        });
+        await r.abort("failed");
+        return true;
+      }
+      return false;
+    },
+  });
+  await enterWizard(page);
+  await expect(page).toHaveURL(origin() + "/servers/new?pending=1");
+  await expect(
+    page.getByText("Результат сохранения неизвестен.", { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, "Создать карточку")).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page.getByText("Результат сохранения неизвестен.", { exact: true }),
+  ).toBeVisible();
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+  expect(f.rows.filter((x) => x.id === "50")).toHaveLength(1);
+  await page
+    .getByRole("link", { name: "Проверить каталог", exact: true })
+    .click();
+  await expect(page).toHaveURL(origin() + "/servers");
+  expect(f.external).toBe(0);
+});
+
+test("Wizard definite duplicate-name rejection permits corrected metadata only on a new click", async ({
+  page,
+}) => {
+  let first = true;
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers" && m === "POST" && first) {
+        first = false;
+        await r.fulfill({
+          status: 409,
+          json: {
+            error: { code: "name_taken", field: "name" },
+            request_id: "fixture",
+          },
+        });
+        return true;
+      }
+      if (p === "/servers/50" && m === "GET") {
+        await r.fulfill({
+          json: {
+            ...f.rows.find((x) => x.id === "50"),
+            host_key: wizardUnpinned,
+            endpoint_revision: wizardRevision,
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  await enterWizard(page, "Повтор");
+  await expect(
+    page.getByText("Название уже используется", { exact: false }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(origin() + "/servers/new");
+  expect(f.writes).toHaveLength(1);
+  await page.getByLabel("Название карточки").fill("Исправлено");
+  await button(page, "Проверить данные").click();
+  await button(page, "Создать карточку").click();
+  await expect(page).toHaveURL(origin() + "/servers/new?card=50");
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers", "/servers"]);
+  expect(f.rows.filter((x) => x.id === "50")).toHaveLength(1);
+  expect(f.external).toBe(0);
+});
+
+test("Wizard pending reload and double click keep one creation request", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const wait = new Promise<void>((ok) => {
+    finish = ok;
+  });
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers" && m === "POST") {
+        f.rows.unshift({
+          ...record,
+          ...r.request().postDataJSON(),
+          id: "50",
+          inventory_only: true,
+        });
+        await wait;
+        try {
+          await r.fulfill({ status: 201, json: f.rows[0] });
+        } catch {
+          /* Old page can disconnect while a create is pending. */
+        }
+        return true;
+      }
+      return false;
+    },
+  });
+  try {
+    await enterWizard(page);
+    await expect(page).toHaveURL(origin() + "/servers/new?pending=1");
+    await expect(button(page, "Создать карточку")).toBeDisabled();
+    await expect.poll(() => f.writes.length).toBe(1);
+    // Browser reload does not resubmit a pending creation, even if the
+    // old request already wrote a row and its response was not received.
+    await page.reload();
+    await expect(
+      page.getByText("Результат сохранения неизвестен.", { exact: true }),
+    ).toBeVisible();
+    await expect(button(page, "Создать карточку")).toHaveCount(0);
+    expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+    expect(f.rows.filter((x) => x.id === "50")).toHaveLength(1);
+  } finally {
+    finish();
+  }
+});
+
+test("Wizard malformed successful create response requires checking catalog", async ({
+  page,
+}) => {
+  let f: Awaited<ReturnType<typeof fixture>>;
+  f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers" && m === "POST") {
+        f.rows.unshift({
+          ...record,
+          ...r.request().postDataJSON(),
+          id: "50",
+          inventory_only: true,
+        });
+        await r.fulfill({
+          status: 201,
+          json: { id: "50", inventory_only: true },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  await enterWizard(page);
+  await expect(page).toHaveURL(origin() + "/servers/new?pending=1");
+  await expect(
+    page.getByText("Результат сохранения неизвестен.", { exact: true }),
+  ).toBeVisible();
+  expect(f.writes.map((x) => x.p)).toEqual(["/servers"]);
+  expect(f.api.filter((p) => p === "/servers/50")).toEqual([]);
+});
+
+test("Wizard step-up, denied policy and stale revision require separate explicit actions", async ({
+  page,
+}) => {
+  let revision = wizardRevision;
+  let scans = 0;
+  const opts: {
+    fresh: boolean;
+    custom: (p: string, m: string, r: Route) => Promise<boolean>;
+  } = {
+    fresh: false,
+    custom: async (p, m, r) => {
+      if (p === "/servers/41" && m === "GET") {
+        await r.fulfill({
+          json: {
+            ...record,
+            host_key: wizardUnpinned,
+            endpoint_revision: revision,
+          },
+        });
+        return true;
+      }
+      if (p === "/auth/step-up" && m === "POST") {
+        opts.fresh = true;
+        await r.fulfill({ status: 204 });
+        return true;
+      }
+      if (p === "/servers/hostkey-scan" && m === "POST") {
+        scans++;
+        if (scans === 1)
+          await r.fulfill({
+            status: 403,
+            json: {
+              error: { code: "outbound_denied", field: "" },
+              request_id: "fixture",
+            },
+          });
+        else if (scans === 2) {
+          revision = wizardNext;
+          await r.fulfill({
+            status: 409,
+            json: {
+              error: { code: "conflict_state", field: "" },
+              request_id: "fixture",
+            },
+          });
+        } else
+          await r.fulfill({ json: { ...wizardProof, keys: [wizardProof] } });
+        return true;
+      }
+      return false;
+    },
+  };
+  const f = await fixture(page, opts);
+  await page.goto(origin() + "/servers/new?card=41");
+  await button(page, "Запросить отпечаток").click();
+  await expect(
+    page.getByText("Сначала подтвердите личность в панели.", { exact: false }),
+  ).toBeVisible();
+  expect(scans).toBe(0);
+  await page
+    .getByLabel("Пароль", { exact: true })
+    .fill("synthetic-local-only-panel");
+  await page
+    .getByLabel("Код приложения или восстановления", { exact: true })
+    .fill("000000");
+  await button(page, "Подтвердить").click();
+  await expect(
+    page.getByText("Личность подтверждена.", { exact: false }),
+  ).toBeVisible();
+  expect(scans).toBe(0);
+  await button(page, "Запросить отпечаток").click();
+  await expect(
+    page.getByText("Политика панели не разрешает соединение", { exact: false }),
+  ).toBeVisible();
+  expect(scans).toBe(1);
+  await button(page, "Запросить отпечаток").click();
+  await expect(
+    page.getByText("Данные адреса карточки устарели.", { exact: false }),
+  ).toBeVisible();
+  await expect(button(page, "Запросить отпечаток")).toHaveCount(0);
+  expect(scans).toBe(2);
+  expect(f.api.filter((p) => p === "/servers/41")).toHaveLength(1);
+  await button(page, "Обновить карточку").click();
+  await expect(button(page, "Запросить отпечаток")).toBeVisible();
+  expect(scans).toBe(2);
+  expect(f.api.filter((p) => p === "/servers/41")).toHaveLength(2);
+  await button(page, "Запросить отпечаток").click();
+  await expect(page.getByRole("radio")).toBeVisible();
+  expect(
+    f.writes.filter((x) => x.p === "/servers/hostkey-scan").map((x) => x.b),
+  ).toEqual([
+    { server_id: "41", endpoint_revision: wizardRevision },
+    { server_id: "41", endpoint_revision: wizardRevision },
+    { server_id: "41", endpoint_revision: wizardNext },
+  ]);
+  expect(f.writes.some((x) => x.p.includes("hostkey/accept"))).toBe(false);
+  expect(f.external).toBe(0);
+  expect(f.unexpected).toEqual([]);
+});
+
+test("Wizard managed or malformed trust projection cannot start a key check", async ({
+  page,
+}) => {
+  const f = await fixture(page, {
+    fresh: true,
+    custom: async (p, m, r) => {
+      if (p === "/servers/41" && m === "GET") {
+        await r.fulfill({
+          json: {
+            ...record,
+            host_key: { fingerprint: "malformed" },
+            endpoint_revision: wizardRevision,
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto(origin() + "/servers/new?card=42");
+  await expect(
+    page.getByText("Архивная запись. Доступен только просмотр.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(button(page, "Запросить отпечаток")).toHaveCount(0);
+  await page.goto(origin() + "/servers/new?card=41");
+  await expect(
+    page.getByText("Сведения о ключе пока недоступны.", { exact: false }),
+  ).toBeVisible();
+  await expect(button(page, "Запросить отпечаток")).toHaveCount(0);
+  expect(f.writes).toEqual([]);
+});
+
+test("Wizard auth redirect preserves only the safe pending or saved marker", async ({
+  page,
+}) => {
+  const f = await fixture(page, { role: "guest" });
+  for (const [input, expected] of [
+    ["?card=41", "/servers/new?card=41"],
+    ["?pending=1", "/servers/new?pending=1"],
+    ["?card=41&next=//external.example.invalid", "/servers/new?pending=1"],
+  ]) {
+    await page.goto(origin() + "/servers/new" + input);
+    await expect(page).toHaveURL(
+      origin() + "/login?next=" + encodeURIComponent(expected),
+    );
+  }
+  expect(f.writes).toEqual([]);
+  expect(f.api.filter((p) => p.startsWith("/servers/"))).toEqual([]);
+  expect(f.external).toBe(0);
+});
+
+for (const status of ["host_key_mismatch", "offline", "unknown"] as const) {
+  test(
+    "Wizard resumed pinned card reports saved identity and " + status,
+    async ({ page }) => {
+      const f = await fixture(page, {
+        fresh: true,
+        custom: async (p, m, r) => {
+          if (p === "/servers/41" && m === "GET") {
+            await r.fulfill({
+              json: {
+                ...record,
+                status,
+                host_key: wizardPin,
+                endpoint_revision: wizardRevision,
+              },
+            });
+            return true;
+          }
+          return false;
+        },
+      });
+      await page.goto(origin() + "/servers/new?card=41");
+      if (status === "host_key_mismatch") {
+        await expect(page.getByRole("alert")).toContainText(
+          "Ранее полученный ключ отличался от сохранённого.",
+        );
+        await expect(
+          page.getByText("Сохранённая пометка: ключ узла изменился", {
+            exact: true,
+          }),
+        ).toBeVisible();
+      } else if (status === "offline") {
+        await expect(
+          page.getByText("Сохранённая пометка: недоступен", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          page.getByText(
+            "Старая пометка не описывает текущее состояние узла.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+      } else {
+        await expect(
+          page.getByText("Доступность не проверялась", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          page.getByText(
+            "Это запись в каталоге, а не результат проверки узла.",
+            { exact: true },
+          ),
+        ).toBeVisible();
+      }
+      await expect(
+        page.getByText("Сохранённый закреплённый ключ", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText(wizardProof.fingerprint, { exact: true }),
+      ).toBeVisible();
+      await expect(button(page, "Запросить отпечаток")).toHaveCount(0);
+      expect(f.writes).toEqual([]);
+      expect(f.api.filter((p) => p === "/servers/41")).toHaveLength(1);
+      await page
+        .getByRole("link", { name: "Завершить мастер", exact: true })
+        .click();
+      await expect(page).toHaveURL(origin() + "/servers/41");
+      expect(f.writes).toEqual([]);
+      expect(f.external).toBe(0);
+    },
+  );
+}
