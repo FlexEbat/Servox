@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -210,8 +211,79 @@ func (s *Store) CheckKey(ctx context.Context, key KeyCheck) error {
 // main.db. A second connection reads the committed snapshot while the rotation
 // transaction holds SQLite's write reservation. Publish only a finished file.
 type ownedSnapshot struct {
-	path     string
-	identity os.FileInfo
+	path, staging string
+	identity      os.FileInfo
+}
+
+type snapshotVerifier func(context.Context, string, bool) error
+
+// SQLite names its WAL, shared memory and rollback journal next to the file.
+// A companion left by an unrelated database can replay stale pages over a new
+// basename. Lstat also refuses dangling symlinks and non-regular entries.
+func absentSnapshotPath(path string) error {
+	if _, e := os.Lstat(path); e == nil {
+		return fmt.Errorf("recovery entry %q already exists: %w", filepath.Base(path), os.ErrExist)
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return nil
+}
+func absentSnapshotCompanions(path string) error {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if e := absentSnapshotPath(path + suffix); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func absentSnapshotFamily(path string) error {
+	if e := absentSnapshotPath(path); e != nil {
+		return e
+	}
+	return absentSnapshotCompanions(path)
+}
+func ownedSnapshotPath(path string, identity os.FileInfo) error {
+	current, e := os.Lstat(path)
+	if e != nil {
+		return e
+	}
+	if identity == nil || !current.Mode().IsRegular() || current.Mode().Perm() != 0600 || !os.SameFile(identity, current) {
+		return errors.New("recovery file identity or private mode changed")
+	}
+	return absentSnapshotCompanions(path)
+}
+func (b ownedSnapshot) validate() error {
+	if e := ownedSnapshotPath(b.path, b.identity); e != nil {
+		return e
+	}
+	return ownedSnapshotPath(b.staging, b.identity)
+}
+
+// Prefer the verified private staging alias if the published name is no
+// longer ours or has acquired a companion. Never claim an unrelated inode.
+func (b ownedSnapshot) receipt() string {
+	if ownedSnapshotPath(b.path, b.identity) == nil {
+		return b.path
+	}
+	if b.staging != "" && ownedSnapshotPath(b.staging, b.identity) == nil {
+		return b.staging
+	}
+	return b.path
+}
+func removeOwnedSnapshot(path string, identity os.FileInfo) error {
+	if e := ownedSnapshotPath(path, identity); e != nil {
+		return e
+	}
+	return os.Remove(path)
+}
+
+// Keep the verified second link until the transaction has committed and the
+// published identity was rechecked. An ambiguous outcome retains it.
+func (b ownedSnapshot) finalize() error {
+	if e := b.validate(); e != nil {
+		return e
+	}
+	return errors.Join(removeOwnedSnapshot(b.staging, b.identity), syncDirectory(filepath.Dir(b.path)), ownedSnapshotPath(b.path, b.identity))
 }
 
 func recoveryPath(dir, generation string) string {
@@ -219,27 +291,45 @@ func recoveryPath(dir, generation string) string {
 	return filepath.Join(dir, "main-before-rekey-"+hex.EncodeToString(id[:])+".db")
 }
 func backupMain(ctx context.Context, dir, generation string) (ownedSnapshot, error) {
-	return backupAt(ctx, dir, recoveryPath(dir, generation), verifySnapshot)
+	return backupAt(ctx, dir, recoveryPath(dir, generation), verifySnapshotMode)
 }
 
-func backupAt(ctx context.Context, dir, dest string, verify func(context.Context, string) error) (ownedSnapshot, error) {
-	// Refuse any existing filesystem entry before consuming additional space;
-	// publish only by atomic no-replace link as a second check.
-	if _, e := os.Lstat(dest); e == nil {
-		return ownedSnapshot{path: dest}, os.ErrExist
-	} else if !errors.Is(e, os.ErrNotExist) {
+func backupAt(ctx context.Context, dir, dest string, verify snapshotVerifier) (snapshot ownedSnapshot, err error) {
+	// Refuse the entire SQLite file family before consuming additional space;
+	// check it again immediately before the atomic no-replace publication.
+	if e := absentSnapshotFamily(dest); e != nil {
+		if errors.Is(e, os.ErrExist) {
+			return ownedSnapshot{path: dest}, e
+		}
 		return ownedSnapshot{}, e
 	}
 	f, e := os.CreateTemp(dir, ".servox-backup-*.tmp")
 	if e != nil {
 		return ownedSnapshot{}, e
 	}
-	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
+	defer func() {
+		// If publication acquired a verified inode, keep this private alias
+		// until the transaction outcome is known. Otherwise only unlink the
+		// still-owned scratch inode, never a foreign name or companion.
+		if snapshot.staging == "" {
+			if info, e := f.Stat(); e == nil {
+				_ = removeOwnedSnapshot(f.Name(), info)
+			}
+		}
+		_ = f.Close()
+	}()
 	target := (&url.URL{Scheme: "file", Path: f.Name()}).String()
-	if e = copyOnline(ctx, dir, target); e != nil {
+	if e = copyIsolatedSnapshot(ctx, dir, f.Name(), target); e != nil {
 		return ownedSnapshot{}, e
 	}
 	return publishSnapshotAt(ctx, dir, f, target, dest, verify)
+}
+
+func copyIsolatedSnapshot(ctx context.Context, dir, path, uri string) error {
+	if e := absentSnapshotCompanions(path); e != nil {
+		return e
+	}
+	return copyOnline(ctx, dir, uri)
 }
 
 func copyOnline(ctx context.Context, dir, target string) error {
@@ -274,44 +364,72 @@ func copyOnline(ctx context.Context, dir, target string) error {
 	})
 }
 func publishSnapshot(ctx context.Context, dir string, f *os.File, target, generation string) (ownedSnapshot, error) {
-	return publishSnapshotAt(ctx, dir, f, target, recoveryPath(dir, generation), verifySnapshot)
+	return publishSnapshotAt(ctx, dir, f, target, recoveryPath(dir, generation), verifySnapshotMode)
 }
 
-func publishSnapshotAt(ctx context.Context, dir string, f *os.File, target, finished string, verify func(context.Context, string) error) (ownedSnapshot, error) {
-	if e := verify(ctx, target); e != nil {
+func publishSnapshotAt(ctx context.Context, dir string, f *os.File, target, finished string, verify snapshotVerifier) (ownedSnapshot, error) {
+	if e := absentSnapshotCompanions(f.Name()); e != nil {
+		return ownedSnapshot{}, e
+	}
+	if e := verify(ctx, target, false); e != nil {
 		return ownedSnapshot{}, e
 	}
 	info, statErr := f.Stat()
 	if e := errors.Join(statErr, f.Chmod(0600), f.Sync()); e != nil {
 		return ownedSnapshot{}, e
 	}
-	named, e := os.Lstat(f.Name())
-	if e != nil {
+	if e := ownedSnapshotPath(f.Name(), info); e != nil {
 		return ownedSnapshot{}, e
 	}
-	if !os.SameFile(info, named) {
-		return ownedSnapshot{}, errors.New("temporary backup path replaced")
+	// The verified private alias must itself be durable before publishing
+	// a name another unsupported process could subsequently replace.
+	if e := syncDirectory(dir); e != nil {
+		return ownedSnapshot{}, e
 	}
-	if e := os.Link(f.Name(), finished); e != nil {
+	if e := absentSnapshotFamily(finished); e != nil {
 		if errors.Is(e, os.ErrExist) {
 			return ownedSnapshot{path: finished}, e
 		}
 		return ownedSnapshot{}, e
 	}
-	return ownedSnapshot{path: finished, identity: info}, syncDirectory(dir)
+	published, e := linkSnapshot(f.Name(), finished, info)
+	if e != nil {
+		return published, e
+	}
+	// Verify the exact named recovery inode, ignoring sidecar replay and
+	// never opening a foreign companion for write. The full CHECK/integrity
+	// validation was already performed on the same inode while private.
+	namedURI := (&url.URL{Scheme: "file", Path: finished}).String()
+	if e := verify(ctx, namedURI, true); e != nil {
+		return published, e
+	}
+	if e := published.validate(); e != nil {
+		return published, e
+	}
+	return published, syncDirectory(dir)
+}
+
+// Keep the kernel's no-replace check even after the filename-family
+// preflight, and immediately revalidate the resulting two owned links.
+func linkSnapshot(staging, finished string, info os.FileInfo) (ownedSnapshot, error) {
+	if e := os.Link(staging, finished); e != nil {
+		if errors.Is(e, os.ErrExist) {
+			return ownedSnapshot{path: finished}, e
+		}
+		return ownedSnapshot{}, e
+	}
+	published := ownedSnapshot{path: finished, staging: staging, identity: info}
+	return published, published.validate()
 }
 
 // Only a confirmed database rollback permits removing a snapshot produced by
-// this call. The fd-anchored parent is private and the inode must still match.
+// this call. Preserve both the valid alias and any foreign files if identity
+// or companion state changed; do not silently delete a recovery candidate.
 func (b ownedSnapshot) discard() bool {
-	if b.identity == nil {
+	if b.validate() != nil {
 		return false
 	}
-	current, e := os.Lstat(b.path)
-	if e != nil || !os.SameFile(current, b.identity) {
-		return false
-	}
-	return os.Remove(b.path) == nil && syncDirectory(filepath.Dir(b.path)) == nil
+	return removeOwnedSnapshot(b.path, b.identity) == nil && removeOwnedSnapshot(b.staging, b.identity) == nil && syncDirectory(filepath.Dir(b.path)) == nil
 }
 func syncDirectory(path string) error {
 	d, e := os.OpenFile(path+"/.", os.O_RDONLY|unix.O_DIRECTORY, 0) // #nosec G304 -- Production passes the held directory descriptor via procfs.
@@ -321,11 +439,20 @@ func syncDirectory(path string) error {
 	defer func() { _ = d.Close() }()
 	return d.Sync()
 }
+func snapshotDSN(uri string, immutable bool) string {
+	if immutable {
+		return uri + "?mode=ro&immutable=1"
+	}
+	return uri + "?mode=rw"
+}
 func verifySnapshot(ctx context.Context, uri string) error {
-	// This is our private, still-unpublished backup. SQLite can skip CHECK
-	// constraint verification on a read-only connection; mode=rw never creates
-	// a missing file and the only statement below is the integrity query.
-	check, e := sql.Open("sqlite", uri+"?mode=rw")
+	return verifySnapshotMode(ctx, uri, false)
+}
+func verifySnapshotMode(ctx context.Context, uri string, immutable bool) error {
+	// SQLite can skip CHECK constraint verification on a read-only connection.
+	// Verify the private temporary inode in mode=rw (never creates a missing
+	// file), and the published name in immutable mode (never replays journals).
+	check, e := sql.Open("sqlite", snapshotDSN(uri, immutable))
 	if e != nil {
 		return e // servox-cov:uncovered: The SQLite driver is registered at initialization and the URI is built from a URL.
 	}
@@ -416,13 +543,23 @@ func (s *Store) Rekey(ctx context.Context, old, next KeyCheck, wrap Rewrap) (str
 		if e != nil {
 			return e
 		}
-		_, e = tx.db.ExecContext(ctx, writeCheck, check)
-		return e
+		if _, e = tx.db.ExecContext(ctx, writeCheck, check); e != nil {
+			return e
+		}
+		return backup.validate()
 	})
+	if e == nil && backup.path != "" {
+		if _, e = s.checkedDir(); e == nil {
+			e = backup.finalize()
+		}
+		if e != nil {
+			e = fmt.Errorf("rekey committed; recovery location requires inspection: %w", e)
+		}
+	}
 	if backup.path == "" || rolledBack && backup.discard() {
 		return "", e
 	}
-	return filepath.Join(s.dir, filepath.Base(backup.path)), e
+	return filepath.Join(s.dir, filepath.Base(backup.receipt())), e
 }
 func rotations(ctx context.Context, tx *sql.Tx, query string, wrap Rewrap) ([]replacement, error) {
 	rows, e := tx.QueryContext(ctx, query)

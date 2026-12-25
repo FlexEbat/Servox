@@ -208,7 +208,7 @@ func TestMainV2StoragePathAndBackupIdentityGuards(t *testing.T) {
 		name := f.Name()
 		other := name + ".owned"
 		dest := name + ".finished"
-		verify := func(context.Context, string) error {
+		verify := func(context.Context, string, bool) error {
 			if e := os.Rename(name, other); e != nil {
 				return e
 			}
@@ -250,7 +250,7 @@ func (k *migrationKeyHook) ReadCheck(value string) (string, bool) {
 }
 
 func TestMainV2DirectoryIdentityBeforeAndAfterBackup(t *testing.T) {
-	for _, step := range []int{1, 2} {
+	for _, step := range []int{1, 2, 3} {
 		t.Run(strconv.Itoa(step), func(t *testing.T) {
 			dir, main, metrics, key := legacyV1Fixture(t, true)
 			if e := main.Close(); e != nil {

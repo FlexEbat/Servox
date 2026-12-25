@@ -88,11 +88,14 @@ func checkMigrationIntegrity(ctx context.Context, q migrationReader) error {
 }
 
 func verifyMigrationSnapshot(ctx context.Context, uri string, key KeyCheck) error {
+	return verifyMigrationSnapshotMode(ctx, uri, key, false)
+}
+func verifyMigrationSnapshotMode(ctx context.Context, uri string, key KeyCheck, immutable bool) error {
 	// A SQLite online backup is self-contained, including committed WAL pages.
-	// Open only the private unpublished snapshot, never a caller-selected file.
-	db, e := sql.Open("sqlite", uri+"?mode=rw")
+	// Verify the private snapshot and its published identity, never a caller-selected file.
+	db, e := sql.Open("sqlite", snapshotDSN(uri, immutable))
 	if e != nil {
-		return e // servox-cov:uncovered: SQLite driver is registered and the file URI is constructed from the owned temporary snapshot.
+		return e // servox-cov:uncovered: SQLite driver is registered and the file URI is constructed from the owned snapshot.
 	}
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
@@ -146,8 +149,8 @@ func (s *Store) upgradeMainV2Transaction(ctx context.Context, key KeyCheck, db *
 			return e
 		}
 		var e error
-		backup, e = backupAt(ctx, anchor, filepath.Join(anchor, migrationBackupName), func(c context.Context, uri string) error {
-			return verifyMigrationSnapshot(c, uri, key)
+		backup, e = backupAt(ctx, anchor, filepath.Join(anchor, migrationBackupName), func(c context.Context, uri string, immutable bool) error {
+			return verifyMigrationSnapshotMode(c, uri, key, immutable)
 		})
 		if e != nil {
 			return e
@@ -167,24 +170,30 @@ func (s *Store) upgradeMainV2Transaction(ctx context.Context, key KeyCheck, db *
 		if e = checkMigrationIntegrity(ctx, t.db); e != nil {
 			return e
 		}
-		return s.checkMigrationSource(anchor, source)
+		if e = s.checkMigrationSource(anchor, source); e != nil {
+			return e
+		}
+		return backup.validate()
 	})
 	if e != nil {
 		// Once Commit has been requested the outcome may be ambiguous. Retain
 		// the verified backup; only discard our own inode on confirmed rollback.
 		if backup.path != "" && (!rolledBack || !backup.discard()) {
-			return fmt.Errorf("storage upgrade failed; retain and inspect recovery copy %q: %w", filepath.Join(s.dir, migrationBackupName), e)
+			return fmt.Errorf("storage upgrade failed; inspect recovery location %q: %w", filepath.Join(s.dir, filepath.Base(backup.receipt())), e)
 		}
 		return e
 	}
 	if e = s.checkMigrationSource(anchor, source); e != nil {
-		return fmt.Errorf("storage upgrade requires recovery copy %q: %w", filepath.Join(s.dir, migrationBackupName), e)
+		return fmt.Errorf("storage upgrade requires recovery copy %q: %w", filepath.Join(s.dir, filepath.Base(backup.receipt())), e)
 	}
 	if e = checkMigrationCatalog(s.main, mainV1+mainV2, mainSchemaVersion); e != nil {
-		return fmt.Errorf("storage upgrade requires recovery copy %q: %w", filepath.Join(s.dir, migrationBackupName), e)
+		return fmt.Errorf("storage upgrade requires recovery copy %q: %w", filepath.Join(s.dir, filepath.Base(backup.receipt())), e)
 	}
 	if e = checkMigrationIntegrity(ctx, s.main); e != nil {
-		return fmt.Errorf("storage upgrade requires recovery copy %q: %w", filepath.Join(s.dir, migrationBackupName), e)
+		return fmt.Errorf("storage upgrade requires recovery copy %q: %w", filepath.Join(s.dir, filepath.Base(backup.receipt())), e)
+	}
+	if e = backup.finalize(); e != nil {
+		return fmt.Errorf("storage upgrade requires recovery copy %q: %w", filepath.Join(s.dir, filepath.Base(backup.receipt())), e)
 	}
 	return nil
 }
