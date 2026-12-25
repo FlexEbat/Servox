@@ -93,9 +93,11 @@ async function stub(
     authFails: !!opts.authFailure,
     recordedFacts: opts.facts as unknown,
     recordedFactsAt: opts.factsAt as unknown,
+    recordedStatus: opts.recordedStatus ?? "unknown",
     factsAvailable: opts.factsAvailable as unknown,
     factRequests: [] as { body: unknown; noBearer: boolean }[],
     factsReply: null as KeyReply | null,
+    maintenanceReply: null as KeyReply | null,
     hostKey: (opts.hostKey ?? emptyPin) as unknown,
     serviceKey: (opts.serviceKey ?? absentService) as unknown,
     serviceReads: 0,
@@ -115,6 +117,7 @@ async function stub(
   async function fail(r: Route, status: number, code: string) {
     await r.fulfill({
       status,
+      headers: { "X-Request-ID": "PRIVATE-DIAGNOSTIC" },
       json: {
         error: { code, field: "PRIVATE-DIAGNOSTIC" },
         request_id: "PRIVATE-DIAGNOSTIC",
@@ -192,7 +195,7 @@ async function stub(
           id: path.slice(9),
           port: state.port,
           host_key: opts.archive ? emptyPin : state.hostKey,
-          status: opts.recordedStatus ?? base.status,
+          status: state.recordedStatus,
           last_access_check: state.lastAccessCheck,
           ...(opts.topology !== undefined
             ? { jump_topology: opts.topology }
@@ -213,6 +216,7 @@ async function stub(
     }
     if (path === "/servers/41/maintenance" && m === "PUT") {
       base.maintenance_until = req.postDataJSON().until;
+      if (state.maintenanceReply) return state.maintenanceReply(r);
       return r.fulfill({ json: { ...base, id: "41" } });
     }
     if (path === "/servers/41/facts/inspect" && m === "POST") {
@@ -2028,7 +2032,16 @@ test("Historical facts remain read-only when the inspection capability, role, HT
     });
     await page.goto(f.root + "/servers/41");
     await factsTab(page).click();
-    await expect(page.getByText("debian", { exact: true })).toBeVisible();
+    const obsolete =
+      opts.hostKey === emptyPin ||
+      ("recordedStatus" in opts && opts.recordedStatus === "host_key_mismatch");
+    if (obsolete) {
+      await expect(page.getByText("debian", { exact: true })).toHaveCount(0);
+      await expect(
+        page.locator('time[datetime="' + factsAt + '"]'),
+      ).toHaveCount(0);
+    } else
+      await expect(page.getByText("debian", { exact: true })).toBeVisible();
     await expect(factsBegin(page)).toHaveCount(0);
     expect(f.state.factRequests).toEqual([]);
     expect(f.state.foreign).toBe(0);
@@ -2174,5 +2187,196 @@ test("Malformed or stale facts completion requires a local refresh and never tru
   await expect(page.getByRole("alert")).toContainText("Ключ");
   await expect(factsBegin(page)).toHaveCount(0);
   expect(f.state.factRequests).toHaveLength(3);
+  expect(f.state.foreign).toBe(0);
+});
+
+for (const malformed of ["html", "broken_json"] as const) {
+  test(`BUG-57: a committed facts observation followed by ${malformed} requires reconciliation`, async ({
+    page,
+  }) => {
+    const f = await stub(page, {
+      secure: true,
+      fresh: true,
+      hostKey: olderPin,
+      facts,
+      factsAt,
+      factsAvailable: true,
+    });
+    await page.goto(f.root + "/servers/41");
+    await factsTab(page).click();
+    await factsBegin(page).click();
+    await page
+      .getByLabel("Имя пользователя узла", { exact: true })
+      .fill("sample");
+    await page
+      .getByLabel("Пароль узла", { exact: true })
+      .fill("synthetic-facts");
+    f.state.factsReply = async (r) => {
+      f.state.recordedFacts = newFacts;
+      f.state.recordedFactsAt = newFactsAt;
+      f.state.endpointRevision = nextRevision;
+      await r.fulfill({
+        status: 400,
+        headers: { "X-Request-ID": "intermediary" },
+        contentType: malformed === "html" ? "text/html" : "application/json",
+        body:
+          malformed === "html" ? "<html>proxy failure</html>" : "{broken json",
+      });
+    };
+    await factsSubmit(page).click();
+    await expect(
+      page.getByText(
+        "Не удалось подтвердить обновление сведений. Обновите карточку.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(factsBegin(page)).toHaveCount(0);
+    expect(f.state.details).toBe(1);
+    expect(f.state.factRequests).toHaveLength(1);
+    await page
+      .getByRole("button", { name: "Обновить карточку", exact: true })
+      .click();
+    await factsTab(page).click();
+    await expect(page.getByText("ubuntu", { exact: true })).toBeVisible();
+    await expect(
+      page.locator('time[datetime="' + newFactsAt + '"]'),
+    ).toBeVisible();
+    expect(f.state.details).toBe(2);
+    expect(f.state.factRequests).toHaveLength(1);
+    expect(f.state.foreign).toBe(0);
+  });
+}
+
+for (const status of ["host_key_mismatch", "unknown"] as const) {
+  test(`BUG-58: narrow maintenance response ${status} cannot retain old timed facts`, async ({
+    page,
+  }) => {
+    const f = await stub(page, {
+      secure: true,
+      fresh: true,
+      hostKey: olderPin,
+      facts,
+      factsAt,
+      factsAvailable: true,
+    });
+    await page.goto(f.root + "/servers/41");
+    await factsTab(page).click();
+    await expect(
+      page.locator('time[datetime="' + factsAt + '"]'),
+    ).toBeVisible();
+    f.state.maintenanceReply = async (r) => {
+      f.state.recordedFacts = {
+        os_id: "",
+        os_version: "",
+        kernel: "",
+        arch: "",
+      };
+      f.state.recordedFactsAt = "";
+      f.state.endpointRevision = nextRevision;
+      f.state.hostKey =
+        status === "host_key_mismatch"
+          ? olderPin
+          : { ...key, pinned_at: "2026-02-02T00:00:00Z" };
+      f.state.recordedStatus = status;
+      f.state.factsAvailable = status === "unknown";
+      await r.fulfill({
+        json: {
+          id: "41",
+          name: "Локальный образец",
+          host: "127.0.0.1",
+          port: 2207,
+          group_id: null,
+          country: "",
+          description: "",
+          tags: [],
+          status,
+          maintenance_until: r.request().postDataJSON().until,
+          inventory_only: true,
+        },
+      });
+    };
+    await tab(page, "Обслуживание").click();
+    const deadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await page
+      .getByLabel("Обслуживание до", { exact: true })
+      .fill(
+        new Date(deadline.getTime() - deadline.getTimezoneOffset() * 60000)
+          .toISOString()
+          .slice(0, 16),
+      );
+    await page
+      .getByRole("button", { name: "Сохранить период", exact: true })
+      .click();
+    await factsTab(page).click();
+    await expect(page.getByText(facts.kernel, { exact: true })).toHaveCount(0);
+    await expect(page.locator('time[datetime="' + factsAt + '"]')).toHaveCount(
+      0,
+    );
+    await expect(factsBegin(page)).toHaveCount(0);
+    expect(f.state.details).toBe(1);
+    await page
+      .getByRole("button", {
+        name: "Обновить сохранённое состояние",
+        exact: true,
+      })
+      .click();
+    await expect.poll(() => f.state.details).toBe(2);
+    await expect(page.getByText(facts.kernel, { exact: true })).toHaveCount(0);
+    await expect(page.locator('time[datetime="' + factsAt + '"]')).toHaveCount(
+      0,
+    );
+    if (status === "unknown") await expect(factsBegin(page)).toBeVisible();
+    else await expect(factsBegin(page)).toHaveCount(0);
+    expect(f.state.factRequests).toEqual([]);
+    expect(f.state.calls).toEqual([]);
+    expect(f.state.foreign).toBe(0);
+  });
+}
+
+test("BUG-58: a matching observation on a concurrently replaced pin is not a successful completion of the old request", async ({
+  page,
+}) => {
+  const f = await stub(page, {
+    secure: true,
+    fresh: true,
+    hostKey: olderPin,
+    facts,
+    factsAt,
+    factsAvailable: true,
+  });
+  await page.goto(f.root + "/servers/41");
+  await factsTab(page).click();
+  await factsBegin(page).click();
+  await page
+    .getByLabel("Имя пользователя узла", { exact: true })
+    .fill("sample");
+  await page.getByLabel("Пароль узла", { exact: true }).fill("synthetic-facts");
+  f.state.factsReply = async (r) => {
+    f.state.recordedFacts = newFacts;
+    f.state.recordedFactsAt = newFactsAt;
+    f.state.endpointRevision = nextRevision;
+    f.state.hostKey = { ...key, pinned_at: "2026-02-02T00:00:00Z" };
+    await r.fulfill({
+      json: { recorded_facts: newFacts, recorded_facts_at: newFactsAt },
+    });
+  };
+  await factsSubmit(page).click();
+  await expect(
+    page.getByText(
+      "Не удалось подтвердить обновление сведений. Обновите карточку.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Сохранённые сведения обновлены.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(factsBegin(page)).toHaveCount(0);
+  expect(f.state.details).toBe(2);
+  expect(f.state.factRequests).toHaveLength(1);
+  await page
+    .getByRole("button", { name: "Обновить карточку", exact: true })
+    .click();
+  await expect(factsBegin(page)).toBeVisible();
+  expect(f.state.factRequests).toHaveLength(1);
   expect(f.state.foreign).toBe(0);
 });

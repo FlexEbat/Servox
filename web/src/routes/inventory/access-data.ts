@@ -69,7 +69,11 @@ const faults: ReadonlyMap<string, TextKey> = new Map([
   ["502:unreachable", "keyUnreachable"],
 ]);
 export function factsFault(e: unknown): TextKey {
-  if (e instanceof APIError && e.status === 502) {
+  // An intermediary, malformed response or synthetic fallback can follow a
+  // committed observation. Only a documented correlated wire refusal is definite.
+  if (!(e instanceof APIError) || !e.hasWireEnvelope)
+    return "factsRefreshUnconfirmed";
+  if (e.status === 502) {
     if (e.detail.error.code === "facts_check_failed")
       return "error.facts_check_failed";
     if (e.detail.error.code === "auth_failed") return "error.auth_failed";

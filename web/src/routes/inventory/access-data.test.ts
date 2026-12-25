@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { APIError } from "../../lib/api";
+import { api, APIError } from "../../lib/api";
 import {
   validAccessUser,
   boundedSecret,
@@ -122,10 +122,14 @@ it("only accepts explicit verified true and fixed known fault categories", () =>
 
 it("separates known facts-check failures from uncertain outcomes without raw peer details", () => {
   const fault = (status: number, code: string) =>
-    new APIError(status, {
-      error: { code, field: "PRIVATE" },
-      request_id: "PRIVATE",
-    });
+    new APIError(
+      status,
+      {
+        error: { code, field: "PRIVATE" },
+        request_id: "PRIVATE",
+      },
+      true,
+    );
   expect(factsFault(fault(502, "facts_check_failed"))).toBe(
     "error.facts_check_failed",
   );
@@ -139,4 +143,59 @@ it("separates known facts-check failures from uncertain outcomes without raw pee
     "factsRefreshUnconfirmed",
   );
   expect(factsFault(Error("PRIVATE"))).toBe("factsRefreshUnconfirmed");
+});
+
+it("BUG-57: an intermediary response is not a confirmed facts refusal", async () => {
+  const envelope = {
+    error: { code: "invalid_json", field: "" },
+    request_id: "sample",
+  };
+  async function classify(
+    body: string,
+    type: string,
+    id: string,
+    status = 400,
+  ) {
+    try {
+      await api(
+        "/servers/41/facts/inspect",
+        { method: "POST" },
+        async () =>
+          new Response(body, {
+            status,
+            headers: { "Content-Type": type, "X-Request-ID": id },
+          }),
+      );
+      throw Error("fixture expected refusal");
+    } catch (e) {
+      expect(e).toBeInstanceOf(APIError);
+      return factsFault(e);
+    }
+  }
+  expect(
+    await classify(JSON.stringify(envelope), "application/json", "sample"),
+  ).toBe("accessBad");
+  for (const [body, type, id] of [
+    ["<html>intermediary</html>", "text/html", "sample"],
+    ["{broken json", "application/json", "sample"],
+    [JSON.stringify(envelope), "application/json", "different"],
+    [
+      JSON.stringify({ ...envelope, extra: true }),
+      "application/json",
+      "sample",
+    ],
+    [JSON.stringify(envelope), "text/html", "sample"],
+  ])
+    expect(await classify(body, type, id)).toBe("factsRefreshUnconfirmed");
+  expect(
+    await classify(
+      JSON.stringify({
+        ...envelope,
+        error: { code: "facts_check_failed", field: "" },
+      }),
+      "application/json",
+      "wrong",
+      502,
+    ),
+  ).toBe("factsRefreshUnconfirmed");
 });

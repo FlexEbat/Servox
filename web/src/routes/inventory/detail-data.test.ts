@@ -525,15 +525,23 @@ it("accepts only canonical valid UTC observation times and exact complete public
   expect(initial.recorded_facts).toEqual(values);
   expect(initial.recorded_facts_at).toBe(valid.recorded_facts_at);
   expect(initial.facts_available).toBe(true);
-  expect(matchesFactsObservation(initial, valid, "a".repeat(64))).toBe(true);
-  expect(matchesFactsObservation(initial, valid, card.endpoint_revision)).toBe(
-    false,
-  );
+  expect(
+    matchesFactsObservation(initial, valid, "a".repeat(64), card.host_key),
+  ).toBe(true);
+  expect(
+    matchesFactsObservation(
+      initial,
+      valid,
+      card.endpoint_revision,
+      card.host_key,
+    ),
+  ).toBe(false);
   expect(
     matchesFactsObservation(
       { ...initial, endpoint_revision: "" },
       valid,
       "a".repeat(64),
+      card.host_key,
     ),
   ).toBe(false);
   expect(
@@ -541,6 +549,7 @@ it("accepts only canonical valid UTC observation times and exact complete public
       { ...initial, recorded_facts_at: "" },
       valid,
       "a".repeat(64),
+      card.host_key,
     ),
   ).toBe(false);
   expect(
@@ -548,12 +557,13 @@ it("accepts only canonical valid UTC observation times and exact complete public
       { ...initial, recorded_facts: { ...values, arch: "aarch64" } },
       valid,
       "a".repeat(64),
+      card.host_key,
     ),
   ).toBe(false);
   expect(
     detailCard(card, initial.recorded_facts, initial.recorded_facts_at)
       .recorded_facts_at,
-  ).toBe(valid.recorded_facts_at);
+  ).toBeUndefined();
   expect(
     detailCard({
       ...card,
@@ -595,4 +605,100 @@ it("accepts only canonical valid UTC observation times and exact complete public
     },
   ])
     expect(detailCard(v).facts_available).toBeUndefined();
+});
+
+it("BUG-58: a timed observation requires the authoritative current pinned revision", () => {
+  const fields = {
+    os_id: "debian",
+    os_version: "12",
+    kernel: "6.1.0-42-amd64",
+    arch: "x86_64",
+  };
+  const at = "2026-02-01T10:00:00Z";
+  const base = {
+    id: "41",
+    name: "Fixture",
+    host: "127.0.0.1",
+    port: 22,
+    group_id: null,
+    country: "",
+    description: "",
+    tags: [],
+    status: "unknown" as const,
+    maintenance_until: null,
+    inventory_only: true,
+  };
+  const pin = {
+    fingerprint: "SHA256:" + "A".repeat(43),
+    key_type: "ssh-ed25519",
+    pinned_at: "2026-01-01T00:00:00Z",
+  };
+  const detail = {
+    ...base,
+    endpoint_revision: "b".repeat(64),
+    host_key: pin,
+    recorded_facts: fields,
+    recorded_facts_at: at,
+    facts_available: true,
+  };
+  const initial = detailCard(detail);
+  expect(initial.recorded_facts_at).toBe(at);
+  for (const row of [
+    { ...base, status: "host_key_mismatch" as const },
+    base,
+    { ...base, endpoint_revision: "c".repeat(64), host_key: pin },
+  ]) {
+    const narrow = detailCard(
+      row,
+      initial.recorded_facts,
+      initial.recorded_facts_at,
+    );
+    expect(narrow.recorded_facts_at).toBeUndefined();
+    expect(narrow.recorded_facts?.kernel).toBe("");
+  }
+  for (const row of [
+    { ...detail, endpoint_revision: "" },
+    { ...detail, host_key: undefined },
+    { ...detail, host_key: { fingerprint: "", key_type: "", pinned_at: "" } },
+    { ...detail, status: "host_key_mismatch" as const },
+    { ...detail, inventory_only: false },
+  ]) {
+    const projected = detailCard(row);
+    expect(projected.recorded_facts_at).toBeUndefined();
+    expect(projected.recorded_facts?.kernel).toBe("");
+    expect(projected.facts_available).toBeUndefined();
+    expect(
+      matchesFactsObservation(
+        row,
+        { recorded_facts: fields, recorded_facts_at: at },
+        "a".repeat(64),
+        pin,
+      ),
+    ).toBe(false);
+  }
+  for (const prior of [
+    undefined,
+    { ...pin, fingerprint: "" },
+    { ...pin, fingerprint: "SHA256:" + "B".repeat(43) },
+    { ...pin, key_type: "ssh-rsa" },
+    { ...pin, pinned_at: "2026-01-02T00:00:00Z" },
+  ])
+    expect(
+      matchesFactsObservation(
+        initial,
+        { recorded_facts: fields, recorded_facts_at: at },
+        "a".repeat(64),
+        prior,
+      ),
+    ).toBe(false);
+  const legacy = {
+    ...base,
+    inventory_only: false,
+    recorded_facts: fields,
+    recorded_facts_at: "",
+  };
+  expect(detailCard(legacy).recorded_facts).toEqual(fields);
+  expect(
+    detailCard({ ...base, inventory_only: false }, fields, "").recorded_facts,
+  ).toEqual(fields);
 });

@@ -77,7 +77,14 @@ export function detailCard(
     v.recorded_facts === undefined && v.recorded_facts_at === undefined;
   const rawFacts = omitted ? previous : v.recorded_facts,
     rawAt = omitted ? previousAt : v.recorded_facts_at;
-  const facts = projectFacts(rawFacts, !local && rawAt ? null : rawAt);
+  const currentPinned =
+    local &&
+    !!revision &&
+    !!pin?.fingerprint &&
+    (v.status === "unknown" || v.status === "offline");
+  // A timed observation belongs to an authoritative current pinned snapshot,
+  // never to an earlier card retained across a narrow mutation response.
+  const facts = projectFacts(rawFacts, rawAt, currentPinned && !omitted);
   return {
     id: v.id,
     name: v.name,
@@ -104,12 +111,7 @@ export function detailCard(
       : {}),
     recorded_facts: facts.value,
     ...(facts.at ? { recorded_facts_at: facts.at } : {}),
-    ...(local &&
-    revision &&
-    pin?.fingerprint &&
-    facts.valid &&
-    (v.status === "unknown" || v.status === "offline") &&
-    v.facts_available === true
+    ...(currentPinned && facts.valid && v.facts_available === true
       ? { facts_available: true }
       : {}),
   };
@@ -158,14 +160,17 @@ export function factsObservation(raw: unknown): FactsObservation | null {
 function projectFacts(
   raw: unknown,
   at: unknown,
+  currentPinned: boolean,
 ): { value: RecordedFacts; at: string; valid: boolean } {
   // Existing imported facts without a timestamp remain historical, including partial values.
   if (at === undefined || at === "")
     return { value: recordedFacts(raw), at: "", valid: true };
-  const verified = factsObservation({
-    recorded_facts: raw,
-    recorded_facts_at: at,
-  });
+  const verified = currentPinned
+    ? factsObservation({
+        recorded_facts: raw,
+        recorded_facts_at: at,
+      })
+    : null;
   return verified
     ? {
         value: verified.recorded_facts,
@@ -178,15 +183,24 @@ export function matchesFactsObservation(
   card: Server,
   expected: FactsObservation,
   priorRevision: string,
+  priorPin: StoredHostKey | undefined,
 ): boolean {
-  const revision = endpointRevision(card.endpoint_revision),
+  const pin = storedHostKey(card.host_key),
+    revision = endpointRevision(card.endpoint_revision),
     actual = factsObservation({
       recorded_facts: card.recorded_facts,
       recorded_facts_at: card.recorded_facts_at,
     });
   return (
+    card.inventory_only === true &&
     !!revision &&
     revision !== priorRevision &&
+    !!pin?.fingerprint &&
+    !!priorPin?.fingerprint &&
+    pin.fingerprint === priorPin.fingerprint &&
+    pin.key_type === priorPin.key_type &&
+    pin.pinned_at === priorPin.pinned_at &&
+    (card.status === "unknown" || card.status === "offline") &&
     !!actual &&
     actual.recorded_facts_at === expected.recorded_facts_at &&
     factLabels.every(

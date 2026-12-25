@@ -120,8 +120,13 @@
     if (next !== "facts") factsNotice = false;
   }
   function snapshot(v: Server) {
-    if (v.id === id)
-      item = detailCard(v, item?.recorded_facts, item?.recorded_facts_at);
+    if (v.id !== id) return;
+    // Invalidate any older pending detail read. A narrow metadata write never
+    // reconstructs a timed observation or a previous trust snapshot.
+    ++gen;
+    factsNotice = false;
+    item = detailCard(v, item?.recorded_facts, item?.recorded_facts_at);
+    phase = "ready";
   }
   async function load() {
     const rev = ++gen;
@@ -196,11 +201,13 @@
     )
       return;
     activeTab = "facts";
+    const previousPin = item.host_key ? { ...item.host_key } : undefined;
     const expectedGen = gen + 1;
     await load();
     if (gen !== expectedGen) return;
     if (phase === "ready" && item) {
-      if (matchesFactsObservation(item, result, shown)) factsNotice = true;
+      if (matchesFactsObservation(item, result, shown, previousPin))
+        factsNotice = true;
       else factsIssue = true;
     } else if (phase === "failed") problem = tr("factsRefreshUnconfirmed");
     await focusCard();
