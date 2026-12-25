@@ -1,4 +1,6 @@
 """Run covered, real CLI commands on temporary inputs and merge native Go counters."""
+from contextlib import closing
+
 import base64
 import hashlib
 import http.client
@@ -97,25 +99,25 @@ def verify_keys(exe, cwd, env):
     invoke(exe, cwd, dict(env, SERVOX_DATA_DIR=str(state)), args, status=1, contains="key is required")
     invoke(exe, cwd, working, ["rekey", "--new-key-file", str(cwd/"absent")], status=1, contains="missing")
     invoke(exe, cwd, dict(working, SERVOX_MASTER_KEY_FILE=str(other)), args, status=1, contains="wrong master key")
-    with sqlite3.connect(state/"main.db") as db:
+    with closing(sqlite3.connect(state/"main.db")) as db, db:
         initial = db.execute("SELECT value FROM meta WHERE key='master_key_check'").fetchone()[0]
         db.execute("INSERT INTO variable(name, scope_type, scope_id, value_enc, is_secret, updated_by, updated_at) VALUES('tmp', 'global', NULL, 'invalid-frame', 1, 0, '')")
     invoke(exe, cwd, working, args, status=1, contains="key rotation failed")
-    with sqlite3.connect(state/"main.db") as db:
+    with closing(sqlite3.connect(state/"main.db")) as db, db:
         if db.execute("SELECT value FROM meta WHERE key='master_key_check'").fetchone()[0] != initial:
             raise RuntimeError("failed rotation modified key check")
         db.execute("DELETE FROM variable WHERE name='tmp'")
-    with sqlite3.connect(state/"main.db") as db:
+    with closing(sqlite3.connect(state/"main.db")) as db, db:
         opaque = json.dumps({"nested": [{"fixture": initial}]})
         db.execute("INSERT OR REPLACE INTO setting(key,value) VALUES('oidc',?)", (opaque,))
     invoke(exe, cwd, working, args, status=1, contains="cannot rotate a sealed OIDC configuration")
-    with sqlite3.connect(state/"main.db") as db:
+    with closing(sqlite3.connect(state/"main.db")) as db, db:
         if db.execute("SELECT value FROM setting WHERE key='oidc'").fetchone()[0] != opaque or db.execute("SELECT value FROM meta WHERE key='master_key_check'").fetchone()[0] != initial:
             raise RuntimeError("unrecognized OIDC storage was changed")
         db.execute("UPDATE setting SET value='{}' WHERE key='oidc'")
     # BUG-19: a rejected deferred COMMIT is not proof of rollback. Preserve
     # one old-key recovery copy, report its path, and never replace it on retry.
-    with sqlite3.connect(state/"main.db") as db:
+    with closing(sqlite3.connect(state/"main.db")) as db, db:
         db.executescript("""CREATE TABLE s1_parent(id INTEGER PRIMARY KEY);
         CREATE TABLE s1_child(id INTEGER REFERENCES s1_parent(id) DEFERRABLE INITIALLY DEFERRED);
         CREATE TRIGGER reject_late_commit AFTER UPDATE ON meta WHEN NEW.value<>OLD.value
@@ -130,13 +132,26 @@ def verify_keys(exe, cwd, env):
         if attempt and current != retained:
             raise RuntimeError("retry changed the existing recovery snapshot")
         retained = current
-    with sqlite3.connect(retained[0]) as recovered:
+    # BUG-59/60: inspect only the immutable standalone owned snapshot. A
+    # normal SQLite open can create WAL/SHM companions at the recovery name;
+    # Python's connection context manager commits but does not close it.
+    aliases = [p for p in state.glob(".servox-backup-*.tmp")
+               if p.is_file() and p.stat().st_ino == retained[1]]
+    if len(aliases) != 1 or aliases[0].is_symlink():
+        raise RuntimeError("ambiguous recovery did not retain the owned private alias")
+    with closing(sqlite3.connect(retained[0].as_uri()+"?mode=ro&immutable=1", uri=True)) as recovered:
         if recovered.execute("PRAGMA integrity_check").fetchone() != ("ok",) or recovered.execute("SELECT value FROM meta WHERE key='master_key_check'").fetchone() != (initial,):
             raise RuntimeError("recovery copy is not the previous state")
+    for path in (retained[0], aliases[0]):
+        if any(os.path.lexists(str(path)+suffix) for suffix in ("-wal", "-shm", "-journal")):
+            raise RuntimeError("recovery inspection created or encountered a companion")
     serve(exe, cwd, env, old, state)
+    # Simulate the owner's explicit inspection/archival of both verified names
+    # in this disposable fixture. Never unlink an unrecognized entry.
     retained[0].rename(cwd/"verified-recovery.db")
-    with sqlite3.connect(state/"main.db") as db:
-        db.execute("DROP TRIGGER reject_late_commit")
+    aliases[0].rename(cwd/"verified-recovery-private-link.db")
+    with closing(sqlite3.connect(state/"main.db")) as db, db:
+        db.executescript("DROP TRIGGER reject_late_commit; DROP TABLE s1_child; DROP TABLE s1_parent;")
     fallback = dict(env, SERVOX_DATA_DIR=str(state), SERVOX_MASTER_KEY=old.read_text().strip())
     out, err = invoke(exe, cwd, fallback, args + ["--json"])
     data = json.loads(out)
@@ -153,8 +168,14 @@ def verify_keys(exe, cwd, env):
     restored = cwd / "restored"
     restored.mkdir(mode=0o700)
     shutil.copyfile(backup, restored/"main.db")
+    (restored/"main.db").chmod(0o600)
+    if (restored/"metrics.db").exists():
+        raise RuntimeError("main-only restore fixture unexpectedly contains metrics")
     serve(exe, cwd, env, old, restored)
-    with sqlite3.connect(restored/"main.db") as db:
+    with closing(sqlite3.connect(restored/"metrics.db")) as metrics:
+        if metrics.execute("PRAGMA user_version").fetchone() != (1,) or metrics.execute("SELECT count(*) FROM sample_raw").fetchone() != (0,):
+            raise RuntimeError("main-only restoration did not initialize empty v1 metrics")
+    with closing(sqlite3.connect(restored/"main.db")) as db, db:
         db.execute("DELETE FROM meta WHERE key='setup_active'")
         db.execute("CREATE TRIGGER reject_initial_setup BEFORE INSERT ON meta WHEN NEW.key='setup_active' BEGIN SELECT RAISE(ABORT,'fixture refusal'); END")
     with socket.socket() as reserve:
@@ -162,7 +183,7 @@ def verify_keys(exe, cwd, env):
         port = reserve.getsockname()[1]
     fixture = dict(working, SERVOX_DATA_DIR=str(restored), SERVOX_LISTEN=f"127.0.0.1:{port}")
     invoke(exe, cwd, fixture, ["serve"], status=1, contains="cannot initialize first-user setup")
-    with sqlite3.connect(restored/"main.db") as db:
+    with closing(sqlite3.connect(restored/"main.db")) as db, db:
         db.execute("DROP TRIGGER reject_initial_setup")
         db.execute("DELETE FROM meta WHERE key='master_key_check'")
         db.execute("CREATE TRIGGER reject_marker BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT,'fixture refusal'); END")

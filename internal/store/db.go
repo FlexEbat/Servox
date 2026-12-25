@@ -198,10 +198,14 @@ func (s *Store) openDatabasePair(ctx context.Context, anchor string, intent open
 	if main.db == nil && (!allowCreate || metrics.db != nil) {
 		return errors.New("existing main.db is required")
 	}
-	if metrics.db == nil && (!allowCreate || main.version != 0) {
+	// A current main-only backup is a supported recovery input (metrics
+	// are optional). Never synthesize missing metrics for an existing v1
+	// migration or an administrative operation.
+	restoreMetrics := intent == openServing && main.version == mainSchemaVersion && metrics.db == nil
+	if metrics.db == nil && (!allowCreate || main.version != 0) && !restoreMetrics {
 		return errors.New("existing metrics.db is required")
 	}
-	if main.version != 0 && metrics.version == 0 || !allowCreate && (!initializedVersion(main.version, mainSchemaVersion) || metrics.version != metricsSchemaVersion) {
+	if main.version != 0 && metrics.version == 0 && !restoreMetrics || !allowCreate && (!initializedVersion(main.version, mainSchemaVersion) || metrics.version != metricsSchemaVersion) {
 		return errors.New("initialized main and metrics schemas are required")
 	}
 	initialize := main.version == 0 || metrics.version == 0
@@ -223,7 +227,11 @@ func (s *Store) openDatabasePair(ctx context.Context, anchor string, intent open
 		}
 		return s.openDatabasePair(ctx, anchor, intent, key, true, main.info, metrics.info)
 	}
-	if initialize {
+	if restoreMetrics {
+		if e = s.restoreMissingMetrics(ctx, anchor, &main, &metrics, key); e != nil {
+			return e
+		}
+	} else if initialize {
 		if e = initializeStorage(ctx, anchor, &main, &metrics, intent, key); e != nil {
 			return e
 		}
@@ -249,6 +257,73 @@ func (s *Store) openDatabasePair(ctx context.Context, anchor string, intent open
 	}
 	return nil
 }
+
+// A main-only current backup is not a schema upgrade: require the complete
+// current catalog, integrity, exact established master key and the same held
+// directory/source identity before creating a new empty metrics database.
+// This path is reached only under the exclusive lock and with no metrics file.
+func (s *Store) restoreMissingMetrics(ctx context.Context, anchor string, main, metrics *storageFile, key KeyCheck) error {
+	if e := checkMigrationCatalog(main.db, mainV1+mainV2, mainSchemaVersion); e != nil {
+		return e
+	}
+	if e := checkMigrationIntegrity(ctx, main.db); e != nil {
+		return e
+	}
+	if e := verifyEstablishedRestoreKey(ctx, main.db, key); e != nil {
+		return e
+	}
+	if e := s.checkMigrationSource(anchor, main.info); e != nil {
+		return e
+	}
+	var e error
+	metrics.db, e = createMissingMetrics(anchor)
+	if e != nil {
+		return e
+	}
+	return migrate(metrics.db, metricsV1)
+}
+
+func verifyEstablishedRestoreKey(ctx context.Context, db *sql.DB, key KeyCheck) error {
+	if key == nil {
+		return ErrWrongKey
+	}
+	var check string
+	if e := db.QueryRowContext(ctx, readCheck).Scan(&check); e != nil {
+		if errors.Is(e, sql.ErrNoRows) {
+			return ErrWrongKey
+		}
+		return e
+	}
+	if _, ok := key.ReadCheck(check); !ok {
+		return ErrWrongKey
+	}
+	return nil
+}
+
+// A fresh metrics file may be created only at an empty SQLite file family.
+// O_EXCL retains the no-replace property even after the companion preflight.
+func createMissingMetrics(anchor string) (*sql.DB, error) {
+	path := filepath.Join(anchor, "metrics.db")
+	if e := absentSnapshotFamily(path); e != nil {
+		return nil, e
+	}
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600) // #nosec G304 -- Fixed filename beneath the private directory's held descriptor.
+	if e != nil {
+		return nil, e
+	}
+	info, statErr := f.Stat()
+	if e = errors.Join(statErr, f.Close()); e != nil {
+		return nil, e // servox-cov:uncovered: The newly created empty private file descriptor is local to this function; only an OS stat or close failure can occur before any SQLite connection is opened.
+	}
+	return connectOwnedMetrics(path, info)
+}
+func connectOwnedMetrics(path string, info os.FileInfo) (*sql.DB, error) {
+	if e := ownedSnapshotPath(path, info); e != nil {
+		return nil, e
+	}
+	return connectFile(path)
+}
+
 func initializeStorage(ctx context.Context, anchor string, main, metrics *storageFile, intent openIntent, key KeyCheck) error {
 	if e := main.create(anchor); e != nil {
 		return e
